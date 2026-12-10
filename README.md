@@ -1,4 +1,4 @@
-# NeoRTX RIFE Hybrid — RIFE 4.26 + RIFE 4.25 Lite Fallback (`24 → 48 fps`)
+# RIFE 4.26 + RIFE 4.25 Lite Fallback (`24 → 48 fps`)
 
 **Cadence-aware 2× anime interpolation for mpv + VapourSynth.** This edition uses **RIFE v4.26 through `vsmlrt.RIFEMerge` on both inference lanes**. It keeps NeoRTX's dual-lane cadence scheduler, native Akarin expression graph, pan/cel handling, and lineart protection without requiring the separate NeoRIFE 1.5 ONNX model.
 
