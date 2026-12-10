@@ -1,22 +1,25 @@
-vo=gpu-next
-gpu-api=d3d11
-hwdec=qsv-copy
+[Anime_Auto_All]
+profile-desc="NeoRTX Master: 1080p 48fps Cadence-Aware RIFE + Anime4K + Smooth Cadence"
+profile-cond=vid ~= nil
+profile-restore=copy
 
-# 1. VapourSynth Hybrid Pipeline (NeoRIFE 1.5 Main + RIFE 4.26 Static/Cadence + Tsuke-Pan)
-# vf=vapoursynth="~~/vs/NeoRTX/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=4:concurrent-frames=12
+hwdec=no
 
-# 2. Anime4K Shaders (Modern 1080p HQ -> 1440p)
-# glsl-shaders=...
+# 1. NeoRTX Cadence-Aware 2x RIFE (Zero-GIL Akarin + TensorRT)
+vf=vapoursynth="~~/vs/NeoRTX-rife_v4_26-x2-rife_v2-v16_68.vpy":buffered-frames=24:concurrent-frames=6
+
+# 2. Anime4K Modern 1080p (HQ)
+# glsl-shaders="~~/shaders/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K_Restore_CNN_VL.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_VL.glsl;~~/shaders/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_M.glsl"
 
 # 3. Anti-Drop 48fps -> 60Hz Sphinx Cadence
 video-sync=display-resample
 video-sync-max-video-change=5
 interpolation=yes
 interpolation-preserve=yes
-tscale=sphinx
-tscale-blur=0.6991556596428412
-tscale-radius=1.05
-tscale-clamp=0.0
+tscale=oversample
+#tscale-blur=0.6991556596428412
+#tscale-radius=1.05
+#tscale-clamp=0.0
 
 # 4. Crisp Anime Scalers + Sigmoid Highlight Protection
 scale=lanczos
@@ -33,8 +36,8 @@ d3d11-flip=yes
 d3d11-sync-interval=1
 d3d11-exclusive-fs=no
 d3d11-output-format=rgb10_a2
-swapchain-depth=6
-zimg-threads=2
+swapchain-depth=4
+zimg-threads=6
 vd-lavc-threads=4
 cache-pause=no
 vd-queue-enable=yes
@@ -64,3 +67,10 @@ deband-range=12
 deband-grain=4
 dither-depth=10
 dither=fruit
+
+# 7. Realtek Laptop Headphone Audio Sync
+ao=wasapi
+audio-buffer=0.05
+audio-channels=stereo
+audio-pitch-correction=yes
+audio-delay=0.050
