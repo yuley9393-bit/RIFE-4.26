@@ -12,7 +12,7 @@ vf=vapoursynth="~~/vs/NeoRTX-rife_v4_26-x2-rife_v2-v16_68.vpy":buffered-frames=2
 # glsl-shaders="~~/shaders/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K_Restore_CNN_VL.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_VL.glsl;~~/shaders/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_M.glsl"
 
 # 3. Anti-Drop 48fps -> 60Hz Sphinx Cadence
-video-sync=display-resample
+video-sync=display-resample-desync
 video-sync-max-video-change=5
 interpolation=yes
 interpolation-preserve=yes
