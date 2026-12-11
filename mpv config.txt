@@ -37,12 +37,12 @@ d3d11-sync-interval=1
 d3d11-exclusive-fs=no
 d3d11-output-format=rgb10_a2
 swapchain-depth=6
-zimg-threads=4
-vd-lavc-threads=2
+zimg-threads=2
+vd-lavc-threads=4
 cache-pause=no
 vd-queue-enable=yes
 vd-queue-max-bytes=512MiB
-vd-queue-max-samples=48
+vd-queue-max-samples=64
 vd-queue-max-secs=2.0
 
 # 6. Calibrated Windows SDR Brightness + VA 8-bit+FRC Deband & 10-bit Fruit Dither
