@@ -15,10 +15,6 @@ The word *hybrid* describes the two-lane processing architecture and its cadence
 >
 > **Do not use the old `buffered-frames=4:concurrent-frames=4` example.** The SlowPanWalk detector/bridge has multi-frame look-ahead. The v16.68-based script comments report that 20 buffered frames dropped frames, while 24 was tested cleanly. The 24/8 setting is the required playback configuration for this build; insufficient buffering can cause crashes or severe frame drops.
 
----Important (mpv.conf): Set video-sync=display-resample-desync instead of display-resample.
-
-display-resample keeps video strictly locked to the audio clock, so whenever TensorRT and Anime4K hit a heavy scene transition, mpv drops bursts of frames just to catch back up to the audio timestamp. display-resample-desync keeps smooth 48 fps without dumping frames on brief GPU spikes.
-
 ## Choose the GPU edition
 
 The project provides two separate `.vpy` variants. Choose the correct file for the GPU and use the Quick Config shipped inside that exact variant.
