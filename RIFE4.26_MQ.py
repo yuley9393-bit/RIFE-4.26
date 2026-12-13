@@ -4,7 +4,6 @@ from fractions import Fraction
 import inspect
 import math
 import os
-import tempfile
 import time
 import traceback
 import vapoursynth as vs
@@ -12,7 +11,7 @@ import vapoursynth as vs
 core = vs.core
 _UV_KW = {}
 
-# === Quick Config (Adaptive Hybrid v16.68: v16.67 perf build + InkKeep thin-line contrast conservation on the static lane; Fill-Core GhostSnap, Priority 0 pan guard, single-frame NeoLimbDwell unchanged) ===
+# === Quick Config (v16.75: v16.74 + MainDwell restored to v16.68 behaviour with NeoRIFE (removes the extra forward lookahead), startup lookahead log) ===
 StaticRifeMaxH = 832                # 1472x832 (mod-64, 1.2247 MP) -> 0-drop headroom beside Anime4K on 6 GB VRAM
 GpuBudgetMPs = 48.0                 # 48.0 * 0.98 = 47.04 MP/s -> steady R(4) holds + Main426 Tsuke parallax
 Static2s = "full"                   # "full" (3 inf: 0.25,0.5,0.75) | "balanced" (2 inf) | "half" (1 inf) | "off"
@@ -23,20 +22,19 @@ PlainPan3Mode = "steady"            # "steady" (smooth constant R4 without F5<->
 PanDutyLookback = "auto"            # "auto" (mpv-safe 12f cap on live streams; 360-hold on seekable files) | "short" | "long"
 LimbRestrain = 0.50                 # 0.50 = golden 426 default; auto-set to 1.0 on nogate NeoRIFE static when NeoRIFEAutoUniformT=True
 StaticLockMode = "both"             # "off" | "main" | "static" | "both"
-StaticLockStyle = "golden"          # "golden" (fast binary ink-only MaskedMerge; prevents soft-lock double hands & drops). v16.67 note: "golden" is the ONLY accepted value; it is validated/logged but _lock_pair() does not branch on it
 AdaptiveGov = False                  # True: cadence confidence + hysteresis memory choose F5 vs R4 cleanly at cel boundary
 ShotProfiles = False                 # True: classify 0=Hold/Cut, 1=Acting, 2=Pan, 3=Action1s, 4=FX
 DiagHUD = False                     # False = clean anime playback (+ skips LKAverage PlaneStats); set True when inspecting/tuning
 TsukeDebug = False                  # True: appends detailed detector/mask props when DiagHUD or TsukeDebug is on
 DiagHUDCompact = True               # True (with DiagHUD=True, TsukeDebug=False): compact HUD (<=16 FrameProps); False = capped wide HUD
-DiagHUDProfile = "core"              # "core" (14-prop cadence/lock) | "bright" (16-prop bright-branch) | "exp" (16-prop #3 det_shift + #4 GhostGuard) | "swalk" (<=16-prop SlowPanWalk calibration) | "ghost" (15-prop ghost triage)
+DiagHUDProfile = "exp"              # "core" (14-prop cadence/lock) | "bright" (16-prop bright-branch) | "exp" (16-prop #3 det_shift + #4 GhostGuard) | "swalk" (<=16-prop SlowPanWalk calibration) | "ghost" (15-prop ghost triage)
 DiagHUDMaxProps = 32                # hard cap on wide/TsukeDebug FrameProps so core.text.FrameProps never overflows text-plugin prop budget
 AuditPropPassthrough = False        # offline audit helper: copies routing/audit FrameProps onto out_clip without drawing OSD text
 DebugLog = False
-LogPath = os.path.join(tempfile.gettempdir(), "neortx_rife_debug.log")
+LogPath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rife_debug.log")
 
 # --- Hold-Length (p, L) Timing Model & Exact Dissolve Merge ---
-HoldModelMode = "active"            # "active" (drive 2s..5s uniform holds) | "shadow" (compute/HUD only) | "off"
+HoldModelMode = "active"            # FIXED (v16.71): HoldModel (p, L) is the only pick driver; shadow/off modes and the Shadow* diagnostics were removed
 HoldMaxLen = 5                      # max cel hold length L (2..5) supported by +-5 frame lookahead/lookbehind
 ExactDissolveMerge = True           # True: bypass RIFE + StaticLock with exact 0.5 std.Merge on linear dissolves/fades
 DissolveMinDiff = 0.008             # min global diff (DDiff) so stationary holds stay in hold cadence
@@ -49,11 +47,10 @@ DissolveMaxPeak = 0.055             # max DMMax peak residual (rejects pans with
 ModelID = 426                       # RIFE 4.26 (occlusion-gated -> cleanly separates moving limbs across detailed static faces)
 FallbackModelID = 4251
 UseNeoRIFE = False                  # False = RIFEMerge(426) on both lanes; True = NeoRIFE ONNX on NeoRIFELanes
-NeoRIFELanes = "static"             # "static" | "main" | "both" | "off" (used only when UseNeoRIFE=True)
+NeoRIFELanes = "static"               # "static" | "main" | "both" | "off" (used only when UseNeoRIFE=True). v16.70 default "both": one NeoRIFE model family on both lanes, no second RIFE(426) engine in VRAM; InkKeep covers both lanes, LocLimbMain auto-skips
 NeoRIFEPath = r"vs-plugins\models\55ai\NeoRIFE_v1_5_fp16_nogate.onnx"
 NeoRIFEInvertT = False              # flips NeoRIFE mask only (post-limb-restraint); RIFEMerge fallback is uninverted
 NeoRIFEAutoUniformT = True          # True: forces uniform t (1.0) on nogate NeoRIFE static lane to prevent double-layered limbs
-NeoLimbGapFill = False             # v16.66: False = v16.64 single-frame limb routing (NeoLimbDwell == NeoLimbMain; 0 playback drops). True = v16.65 3-frame gap fill that also sends frames whose own DDiff/SWR is below the limb threshold to Main RIFE(426) 1080p whenever both neighbours qualify (contiguous Main runs = 50.1 MP/s > 47.04 MP/s budget -> 10-25 ms GPU spikes, 0/400-500 vo drops on 75 W RTX 3060). Only used when UseNeoRIFE=True and the static lane runs NeoRIFE.
 
 # --- Adaptive Governor, Detail Rescue & Guard Knobs ---
 DetailRescue = True                 # 256x144 unblurred high-contrast peak check rescues distant wide-shot blinks & lip flaps
@@ -125,13 +122,6 @@ PanShiftDropMin = 0.35              # min PanShiftDrop for shift-based PanEviden
 PanShiftCovMin = 0.04               # min PanShiftCov0 for shift-drop ratio to be meaningful
 # Problem 2: Pan + held foreground character ink preservation (and optional ROI probe)
 LockUnlockOnPan = False             # False = keep per-pixel ink lock (|A-B|<=3.5 & edge>=12) during pans (helps static char ink over panning BG); True = v16.50 full unlock on IsPanHold & PanCov>=0.5
-NagisaLocalProbe = False            # True: computes ROI-specific Char*/Bg* telemetry onto meta (diagnostic only, off by default for general clips)
-NagisaCharROI = (0.25, 0.20, 0.75, 0.90)  # normalized (x0, y0, x1, y1) character ROI
-NagisaBgROI = (0.02, 0.04, 0.22, 0.45)    # normalized (x0, y0, x1, y1) background-only ROI
-NagisaPanRescue = False             # EXPERIMENTAL (default OFF, UNTESTED on footage): pan-gated bg-phase latch (t=0.5 static lane) when sustained 2s/3s residual step pulses are confirmed
-NagisaPanMinCov = 0.35              # PanCov floor for the confirmed-pan gate (IsPanHold==1 & NotCut==1 & TsukeMix==0 are always required)
-NagisaResidualMin = 0.010           # min PanShiftBest (residual coverage after best global shift, 128x72) for a character-step pulse (UNCALIBRATED)
-NagisaPulseDelta = 0.008            # min margin of a pulse over BOTH neighboring transitions' residual (UNCALIBRATED)
 # Problem 3: Bright low-contrast micro-motion rescue (signed 5x5 coherence + local bright ramp + bilateral AND persistence)
 BrightNormAdaptive = True           # True: local 256x144 bright-region diff/edge boost (BRMax/BEMax; noise-attenuated, clip-gated)
 BrightCoherentRescue = True         # True: 5x5 signed BoxBlur(2,2) bright coherent-motion branch (BC1Max; noise-floored, clip-gated)
@@ -142,19 +132,15 @@ BrightClipLevel = 0.970             # exclude clipped studio highlights max(F[n]
 BrightCohThresh = 0.014             # min 5x5 signed BoxBlur(2,2) bright shift (~3.6/255) when NoiseFloor is low
 BrightPersistRatio = 0.60           # min skip-2 / step ratio required on BOTH forward and backward skips
 # Experimental (#3 PanVector/Fine + #4 Collapse-to-Blend GhostGuard)
-PanVecFine = False                  # True: lazy 480x270 fine pan vector (FinePanDx/Dy, 2px steps) + FG residual (PanFgCov)
-PanVecMaxPx = 8                     # fine search radius in source px (@1080p -> +-4 half-pel @480x270)
-PanVecEval = "move"                 # "pan" (IsPanHold|ExactDissolve) | "move" (DDiff>=0.003) | "always" (every frame)
 GhostProbe = False                   # True: lazy 480x270 collapse-to-blend ghost detector + runtime gate/snap
 GhostProbeMain = False              # False: probe, GhostGate and GhostSnap run only on RifePick==2 (static lane). Occlusion-gated main 426 is not a collapse source, and fast 1s bursts no longer pay the CPU ghost graph beside Anime4K. True = v16.64 (also RifePick==1).
 GhostMinDiff = 0.10                 # min |A - B| per-channel RGB diff to test disocclusion ghost (catches gray-on-cyan). Probe/Gate only — snap uses GhostSnapMinDiff.
 GhostMinDev = 0.030                 # min min(|I - A|, |I - B|) so clean warps stay 0.0 on the PROBE. Snap uses GhostSnapMinDev.
 GhostBlendRatio = 0.36              # max blend-collapse ratio vs |A - B| (1.0 plateau up to 0.16*dab). Probe/Gate score, unchanged so P0 GhostGate stays comparable.
 GhostPatchMin = 0.25                # probe blob density for GhostScore / GhostGate only. Snap does not use this mask.
-GhostSnapStrength = 0.75            # 0.0 = probe-only. 0.75 still means 75% nearer keyframe, but only inside a FILLED timestep-blend core (see GhostSnapFill). It no longer paints that keyframe over a clean limb rim.
-GhostSnapFill = 0.50                # min 5x5 occupancy of a hard collapse core. A sleeve/hand outline is ~0.20-0.40 after the blur and is not snapped. A filled translucent limb is ~0.70+.
-GhostSnapFillHold = 0.62            # tighter fill when HoldL>=2. On a 2s/3s hold the nearer keyframe's limb is a different drawing; only a solid crossfade may be repainted.
-GhostSnapMinDiff = 0.18             # snap-only |A-B| floor (shirt-vs-bush still passes; same-surface shading does not). Does not move GhostScore.
+GhostSnapStrength = 0.0             # v16.76c: default OFF. Confirmed on a 3s hold: the snap pastes an UNWARPED keyframe over limbs that moved ~45px/step, and that paste (75% opaque, misplaced) was the visible ghost. Raw static-lane output is cleaner. 0.0 = probe-only. 0.75 still means 75% nearer keyframe, but only inside a FILLED timestep-blend core (see GhostSnapFillHold) and only on HoldL>=2 slots (v16.73). It no longer paints that keyframe over a clean limb rim.
+GhostSnapFillHold = 0.35            # min 5x5 occupancy of a hard collapse core for the snap (runtime clamp is 0.35..0.92, so anything below 0.35 behaves as 0.35). v16.73: GhostSnap runs ONLY on HoldL>=2 slots (2s/3s holds with a stationary background); on continuous 1s motion it pasted an unaligned keyframe over moving texture (shimmer) and is now off there. On a hold the nearer keyframe's limb is a different drawing; only a solid crossfade may be repainted.
+GhostSnapMinDiff = 0.10             # snap-only |A-B| floor (shirt-vs-bush still passes; same-surface shading does not). Does not move GhostScore.
 GhostSnapMinDev = 0.05              # snap pixel must be at least this far from BOTH endpoints, so a clean warp that already landed on the sleeve is left alone
 GhostSnapDevFrac = 0.45             # and >= this fraction of the blend's own gap, min(t,1-t)*|A-B|. A real t=0.20 ghost is ~1.0 of that gap; a pixel sitting on an endpoint is ~0.
 GhostSnapCore = 0.70                # per-pixel collapse against (1-t)*A+t*B only. The v16.64 min(|I-blend|, |I-midpoint|) shortcut is probe-only — it was flagging 50% rims on GhostT 0.20/0.80 slots.
@@ -164,9 +150,10 @@ GhostSnapMaxCov = 0.38              # max [A,B] changed-frame fraction for unshi
 GhostGate = True                    # True: Runtime Quality Gate with 4-slot hysteresis copies clean endpoint on severe whole-frame collapse
 GhostGateHi = 0.36                  # attack threshold: GhostScore >= this (and ExactDissolve==0) switches slot to clean A/B copy
 GhostGateLo = 0.20                  # hysteresis release threshold over trailing 4-slot window (stops Copy<->Morph chatter on chaotic bursts)
-GhostOverlay = False                # True: tints detected ghost blobs magenta for visual inspection
-InkKeep = False                      # v16.68: static-lane thin-ink contrast conservation. NeoRIFE nogate averages warped A/B ink with background on moving limbs, so thin dark outlines come out ~20-25% weaker than the keyframes (measured: thin-line energy 0.79 of avg(A,B) on a moving Tomoya, 0.98-1.09 on static hedge/fence). The GhostProbe cannot see this (480x270 blurs a crisp thin line and a faded one alike; GhostScore ~0.03 vs gate 0.36). InkKeep measures thin-line energy of the interpolated frame vs the (1-t)A+tB reference in a local window and darkens ONLY existing dark thin lines by the missing amount. No keyframe paste (no double outline), never lightens, never moves geometry, locally zero gain where lines already match (static areas untouched). Skipped on cuts, exact dissolves and pans.
-InkKeepStrength = 1.0               # 0.0 = off. 1.0 restores ~the measured loss; >1.0 overshoots thin lines and wider lines, keep <= 1.25
+GhostOverlay = False                # True: tints detected ghost blobs magenta for visual inspection (v16.76: tint is now translucent, see GhostOverlayAlpha, so the snapped result stays visible under it)
+GhostSnapCoreStrength = 0.75        # v16.76b: extra keyframe weight ONLY deep inside the snap core (>=2 probe cells from the mask edge); never below GhostSnapStrength. 0.75 (= GhostSnapStrength) is an exact no-op, i.e. the v16.75 weight map. Raise to ~0.85-0.9 to remove more crossfade residue; 1.0 pastes the UNWARPED keyframe at full opacity and can pop/misalign when the limb moved far.
+GhostOverlayAlpha = 0.40            # v16.76: magenta opacity of the GhostOverlay tint (independent of snap weight, so the repaint underneath can be judged)
+InkKeepStrength = 1.0               # thin-ink contrast conservation on the NeoRIFE static lane (v16.74: static lane only); the only InkKeep knob, 0.0 = off. 1.0 restores ~the measured loss; >1.0 overshoots thin lines and wider lines, keep <= 1.25
 SlowPanWalkRescue = True            # MPV REQUIREMENT: set buffered-frames=24 (or higher) in mpv.conf - SPW -> det -> det_p4 looks ~9 source frames (~22 output frames in flight) ahead; buffered-frames=20 dropped frames, 24 verified clean. Active: slow tracking pan + small FG character on 2s/3s -> cadence override (IsDup/IsStep) from cheap 256x144 9-tap pan tracker; builds 0 nodes when False
 SlowPanWalkBridge = True            # Active (needs SlowPanWalkRescue, HoldModelMode="active"): pan-aligned 2s+3s cel bridge before static-lane RIFE, shifted back by +t*(v[n]+v[n+1])
 SlowPanWalkPulseRatio = 1.35        # character-step pulse: pan-compensated residual must be >= ratio x BOTH neighbouring transitions
@@ -175,14 +162,14 @@ SlowPanWalkResidMax = 0.060         # ...and stay below this (larger = whole-fra
 SlowPanWalkHoldMax = 0.008          # rigid-pan veto: ABSOLUTE ceiling on the held pair's pan-compensated residual (a quiet pair must be quiet, not just quieter than its flanks)
 SlowPanWalkHalfPx = True            # bridge shift banks in 0.5 lane-px steps (bilinear mean on odd steps: <=0.25 px error, slightly softens those bridged frames); False = integer px (<=0.5 px error, sharp)
 SlowPanWalk3s = True                # also detect 3s cel holds (pulse A, quiet Q, Q, pulse A): live HUD showed the walk is A Q Q A Q Q, i.e. period 3. False = 2s only (v16.57 behaviour)
-SlowPanWalkBridgeAll = False        # EXPERIMENTAL ghost-on-pans test (default OFF, UNTESTED): bridge ANY static-lane slot (hold length 1..3) on a slow RIGID pan, not only walk holds. Needs SlowPanWalkRescue + SlowPanWalkBridge. Guard: SlowPanWalkBridgeRigidMax on every included pair
-SlowPanWalkBridgeRigidMax = 0.012   # pan-compensated residual ceiling per included pair for the ALL scope (parallax / multi-layer pans leave a larger residual after the global shift; uncalibrated)
+SlowPanWalkMaxLen = 3               # v16.77: longest held-cel run the walk detector may mark (2..4). 3 = v16.75 behaviour (identical graph). 4 adds 4s holds (pulse,Q,Q,Q,pulse), widens the bridge window to +-3 and AOft+BOft<=3; costs +1 source frame of lookahead (S[n+4]) beyond 3s, so re-verify mpv buffered-frames/drops. Capped at 4 (5s needs +2 lookahead and a +-4 window). Needs HoldMaxLen>=4.
+SlowPanWalkBridgeSelfTest = False      # v16.77 dev-only: True eagerly builds the post-shift bank (~72 Expr nodes) on the pre-RIFE clip at startup, as the old always-on smoke test did, and logs how long it took. False = no startup cost (normal playback). Construction-time check only: Expr JIT / backend errors still appear on the first rendered bridge frame.
 SlowPanWalkResidFloor = 0.003       # per-pixel residual floor (noise) subtracted before averaging
 SlowPanWalkOffMax = 1.5             # slow-pan gate: |sub-step vector| <= this many half-pel steps (1 step = 3.75 px @1080p; estimates above ~2.6 px/frame over-read, so this accepts true pans up to ~3 px/frame)
 SlowPanWalkMinDiff = 0.0003         # lazy pre-gate on DDiff (v16.56: was 0.002; gate must not drop quiet pairs of a slow pan, SWG=0 on a pair vetoes any hold within +-2). Below = truly static
 SlowPanWalkMaxDiff = 0.125          # v16.56: was 0.060; = DupMaxStep, i.e. the full range in which IsStep can be 1. Above = big pan / whip (existing paths)
 
-RifeMaxH = 1080
+RifeMaxH = 960
 MainLaneImpl = "merge"
 StaticMaxH = 960
 StaticScale = 1.0
@@ -202,7 +189,7 @@ FXCopySig = False                   # False = never copy FX frames (prevents fal
 Force3sGovernor = False             # False: uses natural 47.04 MP/s budget (1/2 F(5) pan duty, no PanSustainMPs choke)
 PanSustainMPs = 40.0                # sustained static-lane MP/s allowed on 3s pans under forced governor
 GovStdDuty = 0                      # 0 = steady uniform R(4) on 3s acting holds (prevents 1-in-3 F5<->R4 cadence flips)
-MainDwell = True                    # True: isolated 1-frame main-lane picks fall to static lane (stops dual-engine hitches)
+MainDwell = True                    # True: isolated 1-frame main-lane picks fall to static lane (stops dual-engine hitches). Inactive when NeoRIFE is on the static lane: there UseMain1s already needs a neighbouring motion run (or IsFast), so the dwell is redundant, and its forward neighbour read (_shift_forward(meta_1x,1)) pulled the whole meta chain one more source frame ahead (v16.72-v16.74 regression: extra lookahead beyond mpv buffered-frames => periodic stall bursts)
 
 RestrainDiv = 8
 RestrainD0 = 16
@@ -216,13 +203,13 @@ StaticLockStrict = True             # True: requires B-side edge + 3x3 A/B patch
 MainEdgeSharpen = 0.0
 StaticEdgeSharpen = 0.10
 
-VSThreads = 8                       # 8 avoids excess threads parking on two single-stream TRT engines
-VSCacheMB = 1536
+VSThreads = 6                       # 8 avoids excess threads parking on two single-stream TRT engines
+VSCacheMB = 2560
 UseTrtRtx = False
-MainNumStreams = 1
+MainNumStreams = 2
 StaticNumStreams = 1
 MainCudaGraph = "auto"              # "auto" (True for mod-64 426, False for 4251/NeoRIFE main on 6 GB VRAM) | True | False
-StaticCudaGraph = True
+StaticCudaGraph = False
 WorkspaceMB = 256
 BuilderOptLevel = 4
 TilingOptLevel = 0
@@ -297,7 +284,7 @@ def _init_log():
         os.makedirs(os.path.dirname(LogPath), exist_ok=True)
         with open(LogPath, "w", encoding="utf-8") as f:
             now = datetime.datetime.now()
-            f.write(f"RIFE DEBUG LOG v16.68-AdaptiveHybrid (FillCoreSnap + StaticGhostProbe + Steady Pan3 + SlowPanWalk)  {now.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(f"RIFE DEBUG LOG v16.77-AdaptiveHybrid (FillCoreSnap + StaticGhostProbe + Steady Pan3 + SlowPanWalk)  {now.strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"[{now.strftime('%H:%M:%S')}] script file: {globals().get('__file__')}\n")
             f.write(f"[{now.strftime('%H:%M:%S')}] {core.version()}\n")
     except Exception:
@@ -492,7 +479,7 @@ def _audit_config(
     plain_pan3_mode, budget_2s_guard, tsuke_on, raw_limb_restrain, eff_limb_restrain, neo_auto_uniform,
     bridge_4s, strict_cadence, skip_static_rife, anti_pingpong_1s,
     pan_route_static, main_cuda_graph, static_cuda_graph,
-    static_lock_mode, static_lock_style, blur_min_cov, diag_hud, adaptive_gov, shot_profiles,
+    static_lock_mode, blur_min_cov, diag_hud, adaptive_gov, shot_profiles,
     hold_mode="shadow", hold_max_len=5, hold_k_map=None, exact_dissolve=True,
     force_gov3=False, duty_3s=0, pan_cap=0.0, std_duty=0, main_dwell=False, raw_main_dwell=False, hammer_smear=False,
     adaptive_noise=True, lock_boil_bypass=True, smear_copy=True,
@@ -538,8 +525,6 @@ def _audit_config(
         notes.append("VRAM_RISK: MainCudaGraph=True with 4251/NeoRIFE main can exhaust 6 GB VRAM graph pool at 1080p alongside static graphs.")
     if not static_cuda_graph:
         notes.append("PERF_NOTE: StaticCudaGraph=False adds kernel launch overhead on frequent 2s/3s static evaluations.")
-    if static_lock_mode != "off" and static_lock_style != "golden":
-        notes.append(f"GHOST_RISK: StaticLockStyle={static_lock_style!r} locks flat fills; 'golden' ink-only MaskedMerge prevents double-layered hands.")
     if blur_min_cov > 0.0:
         notes.append(f"ACTING_RISK: BlurSpikeMinCov={blur_min_cov:.4f} can suppress subtle 1.0x-1.5x limb acting into dup holds.")
     if static_lock_mode == "off" and diag_hud:
@@ -616,8 +601,7 @@ try:
     _MODES_2S_GUARD = ("tsuke", "all", True, False)
     _MODES_NEO = ("static", "main", "both", "off")
     _MODES_LOCK = ("off", "main", "static", "both")
-    _MODES_LOCK_STYLE = ("golden",)
-    _MODES_HOLD = ("shadow", "active", "off")
+    _MODES_HOLD = ("active",)
 
     mode2 = Static2s
     mode3 = Static3s
@@ -638,8 +622,6 @@ try:
         raise ValueError(f"NeoRIFELanes must be one of {_MODES_NEO}, got {NeoRIFELanes!r}")
     if StaticLockMode not in _MODES_LOCK:
         raise ValueError(f"StaticLockMode must be one of {_MODES_LOCK}, got {StaticLockMode!r}")
-    if StaticLockStyle not in _MODES_LOCK_STYLE:
-        raise ValueError(f"StaticLockStyle must be one of {_MODES_LOCK_STYLE}, got {StaticLockStyle!r}")
     if MainLaneImpl not in ("merge", "rife"):
         raise ValueError(f"MainLaneImpl must be 'merge' or 'rife', got {MainLaneImpl!r}")
     if HoldModelMode not in _MODES_HOLD:
@@ -778,7 +760,7 @@ try:
         f"lockDissolve={LockDissolveBypass}({LockDissolveDiff:.3f}/{LockDissolveRatio:.2f}) "
         f"popCopy={PopFrameCopy} smearCopy={SmearCopy} noiseFloor={AdaptiveNoiseFloor}(boil={LockBoilBypass}@{BoilLockThresh:.4f},cleanSnr={CleanSnrAdaptive}) "
         f"studioEven=(dark={DarkNormAdaptive},edge={EdgeDetailWeight},uv={ChromaDetDiff},bright={BrightNormAdaptive}/{BrightCoherentRescue}/p={BrightPersistGuard}) "
-        f"hud={DiagHUD}(export={DiagExport}) lock={StaticLockMode}:{StaticLockStyle}(tol={StaticLockTol},edge={StaticLockEdge},chroma={StaticLockChroma},panUnlock={LockUnlockOnPan}) "
+        f"hud={DiagHUD}(export={DiagExport}) lock={StaticLockMode}(tol={StaticLockTol},edge={StaticLockEdge},chroma={StaticLockChroma},panUnlock={LockUnlockOnPan}) "
         f"guards=(fade={FadeGuard},flash={FlashCopy},blurCov={BlurSpikeMinCov},sub={SubIgnoreBottomPct},tsukeParallax={TsukeParallax}) | "
         f"panLookback={PanDutyLookback} | budget {GpuBudgetMPs:.1f} x {BudgetHeadroom:.2f} = {budget:.1f} MP/s"
     )
@@ -1559,7 +1541,7 @@ try:
         except Exception:
             _log("Tsuke-pan detector FAILED, continuing without it:\n" + traceback.format_exc())
 
-    # --- v16.54 EXPERIMENTAL SlowPanWalkRescue (default OFF: no clip/node below is built when False; UNTESTED on footage) ---
+    # --- v16.54 SlowPanWalkRescue (no clip/node below is built when False; validated on footage in v16.67, needs mpv buffered-frames >= 24) ---
     # v16.53's det_shift-based gate crashed live on Nagisa's pan (det_shift is built for dissolves, not for every moving frame). v16.54 does NOT touch det_shift.
     # Tracker: 9 candidate half-pel shifts (cx,cy) in {-1,0,1}^2 on a blurred 256x144 luma pair; residual E = mean(max(|next - base(p-c/2)| - floor, 0)).
     # Sub-step pan vector = parabola vertex over the marginal sums (1 step = 0.5*srcW/256 px = 3.75 px @1920), so a -2 px/frame pan reads ~-2 px (not 0 / -3.75).
@@ -1568,6 +1550,7 @@ try:
     # adjacent pulses are impossible, so a 1s character (every pair changes) never triggers. Actuator = Tsuke-style IsDup/IsStep override -> existing R2 / HoldModel L=2.
     # Bridge (optional): the vector sum S = v[h]+v[h+1] is exported per frame (SWBr/SWBrX/SWBrY) for the static-lane pan alignment further below.
     _spw_on = False
+    _spw_use4 = False
     _spw_bridge_on = False
     if SlowPanWalkRescue:
         try:
@@ -1634,6 +1617,12 @@ try:
                     ("1 x.TsukeMix - 64 * +" if tsuke_on else "1 64 * +"),
                 ])
                 # 3s hold (A Q Q A): n = FIRST quiet pair, pulses at n-1 and n+2, both quiet pairs under HoldMax. x=det[n], y=S[n-2], z=S[n-1], a=S[n], b=S[n+1], c=S[n+2], d=S[n+3]
+                _spw_maxlen = max(2, min(4, int(SlowPanWalkMaxLen)))  # v16.77: hard cap 4 (5s would need S[n+5] lookahead and a +-4 bridge window)
+                if int(SlowPanWalkMaxLen) > 4:
+                    _log(f"SlowPanWalkMaxLen={SlowPanWalkMaxLen} capped to 4")
+                _spw_use4 = bool(_spw_maxlen >= 4 and _hold_max_len >= 4)
+                if _spw_maxlen >= 4 and not _spw_use4:
+                    _log(f"SlowPanWalkMaxLen=4 ignored: HoldMaxLen={_hold_max_len} < 4")
                 _spw_tk = "1 x.TsukeMix -" if tsuke_on else "1"
                 _spw_p3 = [
                     f"N 2 >= N 3 + {_spw_n} < *",
@@ -1644,19 +1633,40 @@ try:
                     f"a.SWR {float(SlowPanWalkHoldMax):.6f} <= b.SWR {float(SlowPanWalkHoldMax):.6f} <= *",
                     _spw_tk,
                 ]
-                _spw_hold3 = (_spw_p3[0] + "".join(f" {p_} *" for p_ in _spw_p3[1:]) + " 1 0 ?") if SlowPanWalk3s else "0"
+                _spw_hold3 = (_spw_p3[0] + "".join(f" {p_} *" for p_ in _spw_p3[1:]) + " 1 0 ?") if (SlowPanWalk3s and _spw_maxlen >= 3) else "0"
                 _spw_why3 = " ".join([_spw_p3[0]] + [f"{p_} {w_} * +" for p_, w_ in zip(_spw_p3[1:], (2, 4, 8, 16, 32, 64))])
+                # v16.77 SlowPanWalkMaxLen>=4: holds of L>=4 frames are generated by loop (q=L-1 quiet pairs n..n+q-1, pulses at n-1 and n+q, n = FIRST quiet pair).
+                # The 2s/3s tests above stay literal, so MaxLen<=3 builds the identical graph. H-stage clip letters: x=det[n], y=S[n-2], z=S[n-1], a=S[n], b=S[n+1], c=S[n+2], d=S[n+3], e=S[n+4], f=S[n-3]
+                # (e/f exist only when _spw_use4; the letter budget is why the cap is 4).
+                _spw_hold_by_len = {}
+                if _spw_use4:
+                    _lt4 = {-2: "y", -1: "z", 0: "a", 1: "b", 2: "c", 3: "d", 4: "e"}
+                    _hm4 = f"{float(SlowPanWalkHoldMax):.6f}"
+                    for _spw_L in range(4, _spw_maxlen + 1):
+                        _q4 = _spw_L - 1
+                        _p4 = [
+                            f"N 2 >= N {_q4 + 1} + {_spw_n} < *",
+                            _spw_pulse("z", "y", "a"),
+                            _spw_pulse(_lt4[_q4], _lt4[_q4 - 1], _lt4[_q4 + 1]),
+                            "y.SWG" + "".join(f" {_lt4[o_]}.SWG *" for o_ in range(-1, _q4 + 2)),
+                            "a.SWSlow" + "".join(f" {_lt4[o_]}.SWSlow *" for o_ in range(1, _q4)),
+                            f"a.SWR {_hm4} <=" + "".join(f" {_lt4[o_]}.SWR {_hm4} <= *" for o_ in range(1, _q4)),
+                            _spw_tk,
+                        ]
+                        _spw_hold_by_len[_spw_L] = _p4[0] + "".join(f" {p_} *" for p_ in _p4[1:]) + " 1 0 ?"
+                _spw_hold4 = _spw_hold_by_len.get(4, "0")
+                _spw_h4_dict = dict(SPWHold4=_spw_hold4) if _spw_use4 else {}
                 # final stage: x=det[n], y=H[n], z=H[n-1], a=H[n+1], b=H[n-2]. dup = 2s hold at n | 3s first quiet at n | 3s second quiet (first quiet at n-1); dup wins over step
-                _spw_dupf = "y.SPWHold y.SPWHold3 + z.SPWHold3 + 0 >"
-                _spw_stepf = "z.SPWHold a.SPWHold + a.SPWHold3 + b.SPWHold3 + 0 >"
+                _spw_dupf = "y.SPWHold y.SPWHold3 + z.SPWHold3 +" + (" y.SPWHold4 + z.SPWHold4 + b.SPWHold4 +" if _spw_use4 else "") + " 0 >"
+                _spw_stepf = "z.SPWHold a.SPWHold + a.SPWHold3 + b.SPWHold3 +" + (" a.SPWHold4 + c.SPWHold4 +" if _spw_use4 else "") + " 0 >"
                 _spw_dup = f"{_spw_dupf} 1 {_spw_stepf} 0 x.IsDup ? ?"
                 _spw_step = f"{_spw_dupf} 0 {_spw_stepf} 1 x.IsStep ? ?"
-                _spw_code = "y.SPWHold 2 * y.SPWHold3 31 * + z.SPWHold3 32 * +"
+                _spw_code = "y.SPWHold 2 * y.SPWHold3 31 * + z.SPWHold3 32 * +" + (" y.SPWHold4 41 * + z.SPWHold4 42 * + b.SPWHold4 43 * +" if _spw_use4 else "")
                 # bridge inputs. SWIn = this frame lies inside an SPW-detected 2s/3s hold (frames h,h+1 of a 2s hold; h,h+1,h+2 of a 3s hold). final stage: x=det[n], y=H[n], z=H[n-1], a=H[n+1], b=H[n-2]
-                _spw_in = "y.SPWHold z.SPWHold + y.SPWHold3 + z.SPWHold3 + b.SPWHold3 + 0 >"
+                _spw_in = "y.SPWHold z.SPWHold + y.SPWHold3 + z.SPWHold3 + b.SPWHold3 +" + (" y.SPWHold4 + z.SPWHold4 + b.SPWHold4 + c.SPWHold4 +" if _spw_use4 else "") + " 0 >"
                 # window of per-pair pan vector (src px/f) and fine flags at pairs n-2..n+2, taken from the S clips at the H stage (y=S[n-2], z=S[n-1], a=S[n], b=S[n+1], c=S[n+2])
                 _spw_win = {}
-                for _wk, _ws in zip(("m2", "m1", "0", "p1", "p2"), "yzabc"):
+                for _wk, _ws in zip(("m2", "m1", "0", "p1", "p2") + (("p3", "m3") if _spw_use4 else ()), "yzabc" + ("df" if _spw_use4 else "")):
                     _spw_win[f"SWX{_wk}"] = f"{_ws}.SWVx"
                     _spw_win[f"SWY{_wk}"] = f"{_ws}.SWVy"
                     _spw_win[f"SWF{_wk}"] = f"{_ws}.SWFine {_ws}.SWG *"
@@ -1682,14 +1692,15 @@ try:
                     clips=[
                         det, _shift_backward(_spw_s, 2), _shift_backward(_spw_s, 1),
                         _spw_s, _shift_forward(_spw_s, 1), _shift_forward(_spw_s, 2), _shift_forward(_spw_s, 3),
+                        *([_shift_forward(_spw_s, 4), _shift_backward(_spw_s, 3)] if _spw_use4 else []),
                     ],
                     dict=lambda: dict(SPWHold=_spw_hold, SWVx="a.SWVx", SWVy="a.SWVy", SWFine="a.SWFine", SWR="a.SWR", SWSlow="a.SWSlow", SWG="a.SWG",
                                        SWWhy=_spw_why, SWRm2="y.SWR", SWRm1="z.SWR", SWRp1="b.SWR", SWRp2="c.SWR",
-                                       SPWHold3=_spw_hold3, SWWhy3=_spw_why3, SWRp3="d.SWR", **_spw_win),
+                                       SPWHold3=_spw_hold3, SWWhy3=_spw_why3, SWRp3="d.SWR", **_spw_win, **_spw_h4_dict),
                 )
-                _spw_bridge_on = bool(SlowPanWalkBridge and HoldModelMode == "active")
+                _spw_bridge_on = bool(SlowPanWalkBridge)
                 det = core.akarin.PropExpr(
-                    clips=[det, _spw_h, _shift_backward(_spw_h, 1), _shift_forward(_spw_h, 1), _shift_backward(_spw_h, 2)],
+                    clips=[det, _spw_h, _shift_backward(_spw_h, 1), _shift_forward(_spw_h, 1), _shift_backward(_spw_h, 2)] + ([_shift_backward(_spw_h, 3)] if _spw_use4 else []),
                     dict=lambda: dict(
                         IsDup=_spw_dup, IsStep=_spw_step, SlowPanWalk=_spw_code,
                         SWWhy3="y.SWWhy3", SWRp3="y.SWRp3",
@@ -1703,10 +1714,8 @@ try:
                     f"SlowPanWalkRescue active: tracker=9-tap@256x144 (1 step={_spw_px_x:.2f}px, det_shift NOT used) "
                     f"pulse ratio={SlowPanWalkPulseRatio:.2f} gap={SlowPanWalkPulseGap:.4f} resid<={SlowPanWalkResidMax:.3f} floor={SlowPanWalkResidFloor:.4f} "
                     f"slow |off|<={SlowPanWalkOffMax:.2f} DDiff pre-gate=[{SlowPanWalkMinDiff:.4f},{SlowPanWalkMaxDiff:.4f}] "
-                    f"actuator=IsDup/IsStep override -> R2/HoldModel L=2 bridge={_spw_bridge_on} srcFrames={_spw_n}"
+                    f"actuator=IsDup/IsStep override -> HoldModel bridge={_spw_bridge_on} maxLen={_spw_maxlen if _spw_use4 else (3 if (SlowPanWalk3s and _spw_maxlen >= 3) else 2)} srcFrames={_spw_n}"
                 )
-                if SlowPanWalkBridge and not _spw_bridge_on:
-                    _log("SlowPanWalkBridge requested but HoldModelMode != 'active'; bridge disabled")
         except Exception:
             _spw_on = False
             _spw_bridge_on = False
@@ -1890,7 +1899,7 @@ try:
         PlainPan3Mode, Budget2sGuard, tsuke_on, _raw_limb_restrain, _eff_limb_restrain, NeoRIFEAutoUniformT,
         Bridge4s, StrictCadenceOnly, SkipStaticRife, AntiPingPong1s,
         PanRouteToStatic, _main_cuda_graph, StaticCudaGraph,
-        StaticLockMode, StaticLockStyle, BlurSpikeMinCov, DiagHUD, AdaptiveGov, ShotProfiles,
+        StaticLockMode, BlurSpikeMinCov, DiagHUD, AdaptiveGov, ShotProfiles,
         hold_mode=HoldModelMode, hold_max_len=_hold_max_len, hold_k_map=_hold_k_map, exact_dissolve=ExactDissolveMerge,
         force_gov3=Force3sGovernor, duty_3s=_duty_3s, pan_cap=_pan_cap, std_duty=GovStdDuty,
         main_dwell=_main_dwell_eff, raw_main_dwell=MainDwell, hammer_smear=_hammer_active,
@@ -1912,45 +1921,44 @@ try:
     det_p1 = _shift_forward(det, 1)
     det_p2 = _shift_forward(det, 2)
 
-    # ±5 frame Hold-Length (p, L) window (computed cleanly in Zero-GIL akarin.PropExpr when HoldModelMode != "off")
-    if HoldModelMode != "off":
-        det_m5 = _shift_backward(det, 5)
-        det_p3 = _shift_forward(det, 3)
-        det_p4 = _shift_forward(det, 4)
-        _hold_p_expr = (
-            "N 0 = 1 y.IsChg ? 0 "
-            "N 2 < 1 z.IsChg ? 1 "
-            "N 3 < 1 a.IsChg ? 2 "
-            "N 4 < 1 b.IsChg ? 3 "
-            "N 5 < 1 c.IsChg ? 4 5 ? ? ? ? ?"
-        )
-        det = core.akarin.PropExpr(
-            clips=[det, det_m1, det_m2, det_m3, det_m4, det_m5],
-            dict=lambda: dict(HoldP=_hold_p_expr),
-        )
-        _hold_q_expr = "x.IsChg 0 y.IsChg 1 z.IsChg 2 a.IsChg 3 b.IsChg 4 5 ? ? ? ? ?"
-        _end_step_expr = "x.IsChg x.IsStep y.IsChg y.IsStep z.IsChg z.IsStep a.IsChg a.IsStep b.IsChg b.IsStep 0 ? ? ? ? ?"
-        det = core.akarin.PropExpr(
-            clips=[det, det_p1, det_p2, det_p3, det_p4],
-            dict=lambda: dict(
-                HoldQ=_hold_q_expr,
-                EndIsStep=_end_step_expr,
-            ),
-        )
-        det = core.akarin.PropExpr(
-            clips=[det],
-            dict=lambda: dict(
-                HoldL=f"x.HoldP x.HoldQ + 1 + {_hold_max_len + 1} min",
-                HoldValid=f"x.HoldP x.HoldQ + 1 + {_hold_max_len} <= x.EndIsStep *",
-            ),
-        )
-        # Re-bind shifted det clips so meta_1x sees HoldP/Q/L/Valid on x, y, z, ...
-        det_m1 = _shift_backward(det, 1)
-        det_m2 = _shift_backward(det, 2)
-        det_m3 = _shift_backward(det, 3)
-        det_m4 = _shift_backward(det, 4)
-        det_p1 = _shift_forward(det, 1)
-        det_p2 = _shift_forward(det, 2)
+    # ±5 frame Hold-Length (p, L) window (computed cleanly in Zero-GIL akarin.PropExpr)
+    det_m5 = _shift_backward(det, 5)
+    det_p3 = _shift_forward(det, 3)
+    det_p4 = _shift_forward(det, 4)
+    _hold_p_expr = (
+        "N 0 = 1 y.IsChg ? 0 "
+        "N 2 < 1 z.IsChg ? 1 "
+        "N 3 < 1 a.IsChg ? 2 "
+        "N 4 < 1 b.IsChg ? 3 "
+        "N 5 < 1 c.IsChg ? 4 5 ? ? ? ? ?"
+    )
+    det = core.akarin.PropExpr(
+        clips=[det, det_m1, det_m2, det_m3, det_m4, det_m5],
+        dict=lambda: dict(HoldP=_hold_p_expr),
+    )
+    _hold_q_expr = "x.IsChg 0 y.IsChg 1 z.IsChg 2 a.IsChg 3 b.IsChg 4 5 ? ? ? ? ?"
+    _end_step_expr = "x.IsChg x.IsStep y.IsChg y.IsStep z.IsChg z.IsStep a.IsChg a.IsStep b.IsChg b.IsStep 0 ? ? ? ? ?"
+    det = core.akarin.PropExpr(
+        clips=[det, det_p1, det_p2, det_p3, det_p4],
+        dict=lambda: dict(
+            HoldQ=_hold_q_expr,
+            EndIsStep=_end_step_expr,
+        ),
+    )
+    det = core.akarin.PropExpr(
+        clips=[det],
+        dict=lambda: dict(
+            HoldL=f"x.HoldP x.HoldQ + 1 + {_hold_max_len + 1} min",
+            HoldValid=f"x.HoldP x.HoldQ + 1 + {_hold_max_len} <= x.EndIsStep *",
+        ),
+    )
+    # Re-bind shifted det clips so meta_1x sees HoldP/Q/L/Valid on x, y, z, ...
+    det_m1 = _shift_backward(det, 1)
+    det_m2 = _shift_backward(det, 2)
+    det_m3 = _shift_backward(det, 3)
+    det_m4 = _shift_backward(det, 4)
+    det_p1 = _shift_forward(det, 1)
+    det_p2 = _shift_forward(det, 2)
 
     r3_on = "0" if mode3 == "off" else "1"
     r2_on = "0" if mode2 == "off" else "1"
@@ -2231,90 +2239,31 @@ try:
         ),
     )
 
-    if NagisaLocalProbe:
-        try:
-            def _roi_bounds(w, h, roi):
-                x0 = max(0, min(w - 8, (int(round(w * roi[0])) // 2) * 2))
-                y0 = max(0, min(h - 8, (int(round(h * roi[1])) // 2) * 2))
-                x1 = max(x0 + 8, min(w, (int(round(w * roi[2])) // 2) * 2))
-                y1 = max(y0 + 8, min(h, (int(round(h * roi[3])) // 2) * 2))
-                return x0, y0, w - x1, h - y1
-            _cw, _ch = det_base.width, det_base.height
-            _cl, _ct, _cr, _cb = _roi_bounds(_cw, _ch, NagisaCharROI)
-            _bl, _bt, _br, _bb = _roi_bounds(_cw, _ch, NagisaBgROI)
-            _char_roi = core.std.Crop(det_base, left=_cl, top=_ct, right=_cr, bottom=_cb)
-            _bg_roi = core.std.Crop(det_base, left=_bl, top=_bt, right=_br, bottom=_bb)
-            _char_d1 = core.std.PlaneStats(core.akarin.Expr([_char_roi, _shift_forward(_char_roi, 1)], "x y - abs"), prop="NCD1")
-            _char_d2 = core.std.PlaneStats(core.akarin.Expr([_char_roi, _shift_forward(_char_roi, 2)], "x y - abs"), prop="NCD2")
-            _char_d3 = core.std.PlaneStats(core.akarin.Expr([_char_roi, _shift_forward(_char_roi, 3)], "x y - abs"), prop="NCD3")
-            _bg_d1 = core.std.PlaneStats(core.akarin.Expr([_bg_roi, _shift_forward(_bg_roi, 1)], "x y - abs"), prop="NBD1")
-            _bg_d2 = core.std.PlaneStats(core.akarin.Expr([_bg_roi, _shift_forward(_bg_roi, 2)], "x y - abs"), prop="NBD2")
-            _bg_d3 = core.std.PlaneStats(core.akarin.Expr([_bg_roi, _shift_forward(_bg_roi, 3)], "x y - abs"), prop="NBD3")
-            meta_1x = core.akarin.PropExpr(
-                clips=[meta_1x, _char_d1, _char_d2, _char_d3, _bg_d1, _bg_d2, _bg_d3, _shift_backward(_char_d1, 1), _shift_forward(_char_d1, 1)],
-                dict=lambda: dict(
-                    CharDiffAvg="y.NCD1Average",
-                    CharDiffMax="y.NCD1Max",
-                    CharSkip2Avg="z.NCD2Average",
-                    CharSkip3Avg="a.NCD3Average",
-                    BgDiffAvg="b.NBD1Average",
-                    BgDiffMax="b.NBD1Max",
-                    BgSkip2Avg="c.NBD2Average",
-                    BgSkip3Avg="d.NBD3Average",
-                    CharBgRatio="y.NCD1Average b.NBD1Average 0.0005 max /",
-                    CharPulseRatio="y.NCD1Average e.NCD1Average f.NCD1Average + 0.5 * 0.0005 max /",
-                ),
-            )
-            _log(f"NagisaLocalProbe diagnostic active (charROI={NagisaCharROI}, bgROI={NagisaBgROI})")
-        except Exception:
-            NagisaLocalProbe = False
-            _log("NagisaLocalProbe FAILED, continuing without it:\n" + traceback.format_exc())
-
     if _main_dwell_eff:
         meta_1x = core.akarin.PropExpr(
             clips=[meta_1x, _shift_backward(meta_1x, 1), _shift_forward(meta_1x, 1)],
             dict=lambda: dict(UseMain1s="x.UseMain1s y.UseMain1s z.UseMain1s + x.IsFast + 0 > *"),
         )
-    if _use_neo_static:
+    if _use_neo_static and not _use_neo_main:
+        # (v16.72: skipped when Main is NeoRIFE - no occlusion gate there, so limb frames would pay ~1.7x GPU for resolution only.)
+        # A frame goes to Main only if its OWN limb test passes (single-frame routing; the v16.65 neighbour gap-fill was removed in v16.71).
         _neo_limb_chk_1x = "x.SWG x.SWR 0.022000 >= x.DDiff 0.028000 >= ?" if _spw_on else "x.DDiff 0.028000 >="
-        _neo_limb_1x = core.akarin.PropExpr(
+        meta_1x = core.akarin.PropExpr(
             clips=[meta_1x],
             dict=lambda: dict(NeoLimbMain=f"x.IsMove {_neo_limb_chk_1x} *"),
         )
-        if NeoLimbGapFill:
-            meta_1x = core.akarin.PropExpr(
-                clips=[_neo_limb_1x, _shift_backward(_neo_limb_1x, 1), _shift_forward(_neo_limb_1x, 1)],
-                dict=lambda: dict(
-                    NeoLimbDwell="x.NeoLimbMain x.IsMove x.NotCut * y.NotCut * z.NotCut * y.NeoLimbMain * z.NeoLimbMain * + 0 >"
-                ),
-            )
-            _log("NeoLimbDwell: 3-frame gap fill ACTIVE (v16.65 routing; can run Main RIFE(426) back-to-back)")
-        else:
-            # v16.64 routing: a frame goes to Main RIFE(426) only if its OWN limb test passes. No neighbour gap fill,
-            # so a limb burst can never turn into a contiguous run of 1920x1080 Main inferences.
-            meta_1x = core.akarin.PropExpr(
-                clips=[_neo_limb_1x],
-                dict=lambda: dict(NeoLimbDwell="x.NeoLimbMain"),
-            )
-            _log("NeoLimbDwell: single-frame (v16.64 routing, gap fill OFF)")
 
     # Latched L=3 Q3R/Q3S from start of 3s hold so HoldModel respects 3s pan duty & governor
-    if HoldModelMode != "off":
-        _mh1 = _shift_backward(meta_1x, 1)
-        _mh2 = _shift_backward(meta_1x, 2)
-        meta_1x = core.akarin.PropExpr(
-            clips=[meta_1x, _mh1, _mh2],
-            dict=lambda: dict(
-                HoldQ3R="x.HoldL 3 = x.HoldP 0 = x.Q3R x.HoldP 1 = y.Q3R z.Q3R ? ? 0 ?",
-                HoldQ3S="x.HoldL 3 = x.HoldP 0 = x.Q3S x.HoldP 1 = y.Q3S z.Q3S ? ? 0 ?",
-                HoldTsuke="x.HoldP 0 = x.TsukeHold x.HoldP 1 = y.TsukeHold z.TsukeHold ? ?",
-            ),
-        )
-    else:
-        meta_1x = core.akarin.PropExpr(
-            clips=[meta_1x],
-            dict=lambda: dict(HoldP="0", HoldQ="0", HoldL="0", HoldValid="0", HoldQ3R="0", HoldQ3S="0", HoldTsuke="0"),
-        )
+    _mh1 = _shift_backward(meta_1x, 1)
+    _mh2 = _shift_backward(meta_1x, 2)
+    meta_1x = core.akarin.PropExpr(
+        clips=[meta_1x, _mh1, _mh2],
+        dict=lambda: dict(
+            HoldQ3R="x.HoldL 3 = x.HoldP 0 = x.Q3R x.HoldP 1 = y.Q3R z.Q3R ? ? 0 ?",
+            HoldQ3S="x.HoldL 3 = x.HoldP 0 = x.Q3S x.HoldP 1 = y.Q3S z.Q3S ? ? 0 ?",
+            HoldTsuke="x.HoldP 0 = x.TsukeHold x.HoldP 1 = y.TsukeHold z.TsukeHold ? ?",
+        ),
+    )
 
     # --- v16.51 ExactDissolvePanGuard (lazy-gated on ExactDissolve==1 so det_shift runs 0x on normal frames) ---
     _guard_on = bool(ExactDissolveMerge and (ExactDissolvePanGuard or PanGuardDiag))
@@ -2393,173 +2342,10 @@ try:
             _log("ExactDissolvePanGuard FAILED, using raw ExactDissolve:\n" + traceback.format_exc())
     _XD = "x.ExactDissolveEff" if _guard_veto else "x.ExactDissolve"
 
-    # --- v16.52 Experimental #3: Lazy Fine 480x270 Pan Vector (FinePanDx/Dy) + Foreground Residual (PanFgCov) ---
+    # (v16.71: the PanVecFine fine-pan-vector experiment was removed; det_fine stays None for the HUD owner-clip table)
     _exp_w = min(480, max(128, (src_w // 4 // 2) * 2))
     _exp_h = min(270, max(72, (src_h // 4 // 2) * 2))
     det_fine = None
-    if PanVecFine:
-        try:
-            _exp_src_y = core.resize.Bilinear(det_src, width=_exp_w, height=_exp_h, format=vs.GRAYS)
-            _fine_base = core.std.BoxBlur(_exp_src_y, hradius=1, vradius=1)
-            _fine_next = _shift_forward(_fine_base, 1)
-            _fine_cov0 = core.std.PlaneStats(
-                core.akarin.Expr(clips=[_fine_base, _fine_next], expr=f"x y - abs {PanPixThresh:.6f} > 1 0 ?"),
-                prop="FC0",
-            )
-            _fh_x_step = 0.5 * (float(det_src.width) / float(_exp_w))
-            _fh_y_step = 0.5 * (float(det_src.height) / float(_exp_h))
-            _fh_max = max(1, min(3, int(round(float(PanVecMaxPx) / max(0.5, _fh_x_step)))))
-            _fh_pairs = set()
-            for _h in range(-_fh_max, _fh_max + 1):
-                if _h != 0:
-                    _fh_pairs.add((_h, 0))
-                    _fh_pairs.add((0, _h))
-            for _hx in (-1, 1):
-                for _hy in (-1, 1):
-                    if abs(_hx) <= _fh_max and abs(_hy) <= _fh_max:
-                        _fh_pairs.add((_hx, _hy))
-            _fh_sorted = sorted(_fh_pairs, key=lambda p_: (abs(p_[0]) + abs(p_[1]), abs(p_[0]), abs(p_[1]), p_[0], p_[1]))
-            _fh_cands = []
-            for _fi, (_fhx, _fhy) in enumerate(_fh_sorted):
-                _sx = -_fhx / 2.0
-                _sy = -_fhy / 2.0
-                _lx = int(math.floor(_sx))
-                _ly = int(math.floor(_sy))
-                _fx = (_sx - _lx) != 0
-                _fy = (_sy - _ly) != 0
-                if not _fx and not _fy:
-                    _smp = f"x[{_lx},{_ly}]"
-                elif _fx and not _fy:
-                    _smp = f"x[{_lx},{_ly}] x[{_lx + 1},{_ly}] + 0.5 *"
-                elif not _fx and _fy:
-                    _smp = f"x[{_lx},{_ly}] x[{_lx},{_ly + 1}] + 0.5 *"
-                else:
-                    _smp = f"x[{_lx},{_ly}] x[{_lx + 1},{_ly}] + x[{_lx},{_ly + 1}] + x[{_lx + 1},{_ly + 1}] + 0.25 *"
-                _fpn = f"FX{_fi}"
-                _fcand = core.std.PlaneStats(
-                    core.akarin.Expr(clips=[_fine_base, _fine_next], expr=f"y {_smp} - abs {PanPixThresh:.6f} > 1 0 ?"),
-                    prop=_fpn,
-                )
-                _fh_cands.append((_fcand, _fpn, _fhx, _fhy))
-            _fine_acc = core.akarin.PropExpr(
-                clips=[_fine_cov0],
-                dict=lambda: dict(PanFgCov="x.FC0Average", FineCov0="x.FC0Average", FineHx="0", FineHy="0"),
-            )
-            _f_syms = "xyzabcde"
-            for _fb in range(0, len(_fh_cands), 7):
-                _fchunk = _fh_cands[_fb:_fb + 7]
-                _f_min = "x.PanFgCov " + " ".join(f"{_f_syms[_j]}.{_fpn}Average min" for _j, (_, _fpn, _, _) in enumerate(_fchunk, 1))
-                _f_hx = "x.PanFgCov mb! x.FineHx mx! " + " ".join(
-                    f"{_f_syms[_j]}.{_fpn}Average v! v@ mb@ < c! c@ v@ mb@ ? mb! c@ {_fhx} mx@ ? mx!"
-                    for _j, (_, _fpn, _fhx, _) in enumerate(_fchunk, 1)
-                ) + " mx@"
-                _f_hy = "x.PanFgCov mb! x.FineHy my! " + " ".join(
-                    f"{_f_syms[_j]}.{_fpn}Average v! v@ mb@ < c! c@ v@ mb@ ? mb! c@ {_fhy} my@ ? my!"
-                    for _j, (_, _fpn, _, _fhy) in enumerate(_fchunk, 1)
-                ) + " my@"
-                _fine_acc = core.akarin.PropExpr(
-                    clips=[_fine_acc] + [_c for _c, _, _, _ in _fchunk],
-                    dict=lambda _me=_f_min, _xe=_f_hx, _ye=_f_hy: dict(PanFgCov=_me, FineHx=_xe, FineHy=_ye),
-                )
-            _fine_shift_clip = det_shift if (det_shift is not None and not _lazy_pan_shift) else None
-            _fine_eval = core.akarin.PropExpr(
-                clips=[_fine_acc] + ([_fine_shift_clip] if _fine_shift_clip is not None else []),
-                dict=lambda: dict(
-                    FinePanDx=f"x.FineHx {_fh_x_step:.6f} *",
-                    FinePanDy=f"x.FineHy {_fh_y_step:.6f} *",
-                    PanFgCov="x.PanFgCov",
-                    PanShiftPxX=("y.PanShiftPxX" if _fine_shift_clip is not None else "0.0"),
-                    PanShiftPxY=("y.PanShiftPxY" if _fine_shift_clip is not None else "0.0"),
-                    PanShiftBest=("y.PanShiftBest" if _fine_shift_clip is not None else "0.0"),
-                ),
-            )
-            _fine_fast_base = core.std.BlankClip(_exp_src_y, length=src_clip.num_frames)
-            _fine_fast = core.akarin.PropExpr(
-                clips=[_fine_fast_base],
-                dict=lambda: dict(
-                    FinePanDx="0.0",
-                    FinePanDy="0.0",
-                    PanFgCov="0.0",
-                    PanShiftPxX="0.0",
-                    PanShiftPxY="0.0",
-                    PanShiftBest="0.0",
-                ),
-            )
-            if PanVecEval == "always":
-                det_fine = _fine_eval
-            else:
-                _fg_expr = (
-                    "x.IsPanHold x.ExactDissolve + 0 > 1 0 ?"
-                    if PanVecEval == "pan"
-                    else "x.DDiff 0.003 >= x.IsPanHold + x.IsMove + 0 > 1 0 ?"
-                )
-                det_fine = core.akarin.Select(clip_src=[_fine_fast, _fine_eval], prop_src=[meta_1x], expr=_fg_expr)
-            _log(f"PanVecFine active ({len(_fh_cands)} cands @{_exp_w}x{_exp_h}, step={_fh_x_step:.2f}px, eval={PanVecEval})")
-        except Exception:
-            det_fine = None
-            _log("PanVecFine FAILED, continuing without it:\n" + traceback.format_exc())
-
-    # --- v16.52 EXPERIMENTAL NagisaPanRescue (default OFF: no clip/node below is built when False) ---
-    # Premise: on a confirmed wide 1s pan the background is the dominant layer, so its correct temporal phase is t=0.5 between adjacent
-    # source frames. Mixed-cadence character steps are detected on a pan-compensated residual R[k] = PanShiftBest[k] (coverage of pixels
-    # NOT explained by the best global half-pel shift of transition k->k+1). A character cel step shows up as an isolated pulse of R:
-    #     P[k] = R[k] >= NagisaResidualMin  AND  R[k] - max(R[k-1], R[k+1]) >= NagisaPulseDelta.
-    # Adjacent pulses are impossible by construction (each would have to exceed the other), so a 1s character yields no pulses.
-    # NagisaPanActive[n] = confirmed-pan gate G on all of n-1..n+2 (>=4 sustained frames) AND >=1 pulse pair spaced 2 or 3 transitions
-    # apart inside n-2..n+3. Actuator: while active, odd slots use the static lane at A=n,B=n+1,t=0.5 and even slots use the source copy
-    # (ExactDissolve and FX-copy keep priority). Residual evaluation is lazy: only frames that pass G ever touch det_shift.
-    _nag_on = False
-    if NagisaPanRescue:
-        try:
-            if det_shift is None or not static_active:
-                _log(f"NagisaPanRescue requested but unavailable (det_shift={'ok' if det_shift is not None else 'missing'}, static_lane={'ok' if static_active else 'off'}); fail closed, pipeline unchanged")
-            else:
-                _nag_n = int(src_clip.num_frames)
-                _nag_g = (
-                    f"x.IsPanHold 1 = x.PanCov {float(NagisaPanMinCov):.4f} >= * "
-                    f"x.NotCut 1 = * x.TsukeMix 0 = * 1 0 ?"
-                )
-                _nag_base = core.akarin.PropExpr(clips=[meta_1x], dict=lambda: dict(NagisaPanG=_nag_g))
-                _nag_fast = core.akarin.PropExpr(
-                    clips=[_nag_base],
-                    dict=lambda: dict(NagisaPanPulse="0", NagisaPanResid="0.0"),
-                )
-                # x=_nag_base[k], y=det_shift[k], z=det_shift[k-1], a=det_shift[k+1]
-                _nag_pulse = (
-                    f"y.PanShiftBest {float(NagisaResidualMin):.6f} >= "
-                    f"y.PanShiftBest z.PanShiftBest a.PanShiftBest max - {float(NagisaPulseDelta):.6f} >= * 1 0 ?"
-                )
-                _nag_eval = core.akarin.PropExpr(
-                    clips=[_nag_base, det_shift, _shift_backward(det_shift, 1), _shift_forward(det_shift, 1)],
-                    dict=lambda: dict(NagisaPanPulse=_nag_pulse, NagisaPanResid="y.PanShiftBest"),
-                )
-                _nag_s = core.akarin.Select(
-                    clip_src=[_nag_fast, _nag_eval],
-                    prop_src=[_nag_base],
-                    expr="x.NagisaPanG 0 > 1 0 ?",
-                )
-                # x=n, y=n-2, z=n-1, a=n+1, b=n+2, c=n+3
-                _nag_pp = [f"{_s_}.NagisaPanPulse" for _s_ in ("y", "z", "x", "a", "b", "c")]
-                _nag_pairs = [(0, 2), (1, 3), (2, 4), (3, 5), (0, 3), (1, 4), (2, 5)]
-                _nag_pair = " ".join(f"{_nag_pp[_i_]} {_nag_pp[_j_]} *" for _i_, _j_ in _nag_pairs) + (" +" * (len(_nag_pairs) - 1)) + " 0 >"
-                _nag_edge = f"N 2 >= N 4 + {_nag_n} < *"
-                _nag_gsust = "z.NagisaPanG x.NagisaPanG * a.NagisaPanG * b.NagisaPanG *"
-                _nag_active_expr = f"{_nag_edge} {_nag_gsust} * {_nag_pair} * 1 0 ?"
-                meta_1x = core.akarin.PropExpr(
-                    clips=[
-                        _nag_s, _shift_backward(_nag_s, 2), _shift_backward(_nag_s, 1),
-                        _shift_forward(_nag_s, 1), _shift_forward(_nag_s, 2), _shift_forward(_nag_s, 3),
-                    ],
-                    dict=lambda: dict(NagisaPanActive=_nag_active_expr),
-                )
-                _nag_on = True
-                _log(
-                    f"NagisaPanRescue active (EXPERIMENTAL, untested on footage): panCov>={NagisaPanMinCov:.2f} residualMin={NagisaResidualMin:.4f} "
-                    f"pulseDelta={NagisaPulseDelta:.4f} window=n-2..n+3 sustainedPan=n-1..n+2 actuator=static-lane t=0.5 (A=n,B=n+1) srcFrames={_nag_n}"
-                )
-        except Exception:
-            _nag_on = False
-            _log("NagisaPanRescue FAILED, continuing without it:\n" + traceback.format_exc())
 
     meta_2x = core.std.Interleave([meta_1x, meta_1x])
 
@@ -2571,14 +2357,12 @@ try:
         1.0 / 9.0, 2.0 / 9.0, 4.0 / 9.0, 5.0 / 9.0, 7.0 / 9.0, 8.0 / 9.0,
         0.1, 0.3, 0.7, 0.9,
     ]
-    timesteps = _BASE_TIMESTEPS + _EXT_TIMESTEPS if HoldModelMode == "active" else _BASE_TIMESTEPS
+    timesteps = _BASE_TIMESTEPS + _EXT_TIMESTEPS
     _t2_remap_idxs = None
     if Static2sTRemap is not None:
         try:
             _t2r = [float(v_) for v_ in Static2sTRemap]
-            if HoldModelMode != "active":
-                _log("Static2sTRemap ignored: needs HoldModelMode='active'")
-            elif not _use_neo_static:
+            if not _use_neo_static:
                 _log("Static2sTRemap ignored: needs NeoRIFE on static lane (RIFEMerge is already linear in t)")
             elif mode2 != "full":
                 _log("Static2sTRemap ignored: needs Static2s='full' (K=3 slots)")
@@ -2611,8 +2395,8 @@ try:
         expr += f"{idxs[-1]}" + (" ?" * (k - 1))
         return expr
 
-    if _use_neo_static:
-        _main_or_limb = "x.UseMain1s x.NeoLimbDwell + 0 >"
+    if _use_neo_static and not _use_neo_main:
+        _main_or_limb = "x.UseMain1s x.NeoLimbMain + 0 >"
     else:
         _main_or_limb = "x.UseMain1s"
 
@@ -2678,124 +2462,55 @@ try:
     _mask_even_raw = f"x.RunTk 0 x.Run3R {_mask_even_r} x.Run3S 0 {_mask_even_f} ? ? ?"
     _mask_idx_legacy = f"N 2 % {_mask_odd_raw} {_mask_even_raw} ? 0 max 12 min"
 
-    # Helper to compute legacy frame's timestep value t for shadow comparison
-    _legacy_t_rpn = f"0"
-    if True:
-        _t_cases = "".join(f"mi@ {idx} = {_BASE_TIMESTEPS[idx]:.8f} " for idx in range(len(_BASE_TIMESTEPS) - 1))
-        _legacy_t_map = f"{_t_cases}{_BASE_TIMESTEPS[-1]:.8f}" + (" ?" * (len(_BASE_TIMESTEPS) - 1))
-        _lt_main = (
-            f"{_main_comp_gate} 1 x.RunTk - * {_legacy_t_map} 0.5 ?"
-            if _main_can_s4 else "0.5"
-        )
-        _legacy_t_rpn = (
-            f"{_legacy_pick_expr} lp! {_mask_idx_legacy} mi! "
-            f"lp@ 0 = 0.0 "
-            f"lp@ 6 = 0.5 "
-            f"lp@ 1 = {_lt_main} "
-            f"{_legacy_t_map} ? ? ?"
-        )
-
     # HoldModel (p, L) expressions (uniform K-slot distribution s < c ? Copy : RIFE((s - c + 1) / (K + 1)))
-    if HoldModelMode != "off":
-        _k2 = _hold_k_map[2]
-        _k3_base = _hold_k_map[3]
-        _k3_hi = 5 if (mode3 == "F5" and not _gov3_on) else (5 if (mode3 == "F5" and _gov3_on and PlainPan3Mode != "steady") else _k3_base)
-        _k4 = _hold_k_map[4]
-        _k5 = _hold_k_map[5]
-        _s_expr = "x.HoldP 2 * N 2 % +"
-        _k3_dyn = (
-            f"x.HoldQ3R 0 = x.HoldTsuke 0 = * {_k3_hi} {min(_k3_base, 4)} ?"
-            if mode3 == "F5" else str(_k3_base)
-        )
-        _hold_k_expr = (
-            f"x.HoldL 1 = 1 "
-            f"x.HoldL 2 = {_k2} "
-            f"x.HoldL 3 = {_k3_dyn} "
-            f"x.HoldL 4 = {_k4} "
-            f"x.HoldL 5 = {_k5} 0 ? ? ? ? ?"
-        )
-        _hold_tsuke_hit = "x.HoldL 2 >= x.HoldL 4 <= * x.HoldTsuke * x.RunTk + x.Run3S + x.Run2S + 0 >"
-        _hold_orbit_hit = "x.B2_1 x.B3_1 + x.B3_2 + 0 >"
-        _hold_special = f"{_hold_tsuke_hit} {_hold_orbit_hit} + 0 >"
-        # Pure (p, L) lane & t (respecting ExactDissolve, FXCopy, Tsuke, Orbit, and 1s Main)
-        _shadow_pick_expr = (
-            f"{_fx_copy} 0 "
-            f"{_XD} N 2 % 6 0 ? "
-            f"{_hold_special} {_legacy_pick_expr} "
-            f"x.HoldL 1 = N 2 % {odd_fallback} 0 ? "
-            f"x.HoldValid {_hold_k_expr} 0 > * {_s_expr} 2 x.HoldL * {_hold_k_expr} - >= 2 0 ? "
-            f"x.HoldQ 0 = N 2 % {odd_fallback} 0 ? 0 ? ? ? ? ? ?"
-        )
-        _shadow_t_expr = (
-            f"{_fx_copy} 0.0 "
-            f"{_XD} N 2 % 0.5 0.0 ? "
-            f"{_hold_special} {_legacy_t_rpn} "
-            f"x.HoldL 1 = N 2 % x.IsMove 0.5 0.0 ? 0.0 ? "
-            f"x.HoldValid {_hold_k_expr} 0 > * "
-            f"{_s_expr} 2 x.HoldL * {_hold_k_expr} - - 1 + j! "
-            f"j@ 0 > j@ {_hold_k_expr} 1 + / 0.0 ? "
-            f"x.HoldQ 0 = N 2 % x.IsMove 0.5 0.0 ? 0.0 ? 0.0 ? ? ? ? ? ?"
-        )
-        _shadow_agree_expr = (
-            f"{_shadow_pick_expr} sp! {_legacy_pick_expr} lp! "
-            f"{_shadow_t_expr} st! {_legacy_t_rpn} lt! "
-            f"sp@ lp@ = sp@ 2 = st@ lt@ - abs 0.02 < 1 ? * 1 0 ?"
-        )
-        _shadow_why_expr = (
-            f"{_shadow_agree_expr} 0 "
-            f"x.HoldL 4 >= x.HoldValid * 1 "
-            f"{_hold_special} 3 "
-            f"sp@ lp@ = 4 "
-            f"x.HoldL 2 = x.HoldL 3 = + 2 5 ? ? ? ? ?"
+    _k2 = _hold_k_map[2]
+    _k3_base = _hold_k_map[3]
+    _k3_hi = 5 if (mode3 == "F5" and not _gov3_on) else (5 if (mode3 == "F5" and _gov3_on and PlainPan3Mode != "steady") else _k3_base)
+    _k4 = _hold_k_map[4]
+    _k5 = _hold_k_map[5]
+    _s_expr = "x.HoldP 2 * N 2 % +"
+    _k3_dyn = (
+        f"x.HoldQ3R 0 = x.HoldTsuke 0 = * {_k3_hi} {min(_k3_base, 4)} ?"
+        if mode3 == "F5" else str(_k3_base)
+    )
+    _hold_k_expr = (
+        f"x.HoldL 1 = 1 "
+        f"x.HoldL 2 = {_k2} "
+        f"x.HoldL 3 = {_k3_dyn} "
+        f"x.HoldL 4 = {_k4} "
+        f"x.HoldL 5 = {_k5} 0 ? ? ? ? ?"
+    )
+    _hold_tsuke_hit = "x.HoldL 2 >= x.HoldL 4 <= * x.HoldTsuke * x.RunTk + x.Run3S + x.Run2S + 0 >"
+    _hold_orbit_hit = "x.B2_1 x.B3_1 + x.B3_2 + 0 >"
+    _hold_special = f"{_hold_tsuke_hit} {_hold_orbit_hit} + 0 >"
+    # Active (p, L) drives 2s..5s uniform holds while preserving FXCopy, ExactDissolve, Tsuke S(4), and Orbit overrides
+    _k_reach = sorted(set([k for k in (_k2, _k3_base, _k3_hi, _k4, _k5) if 1 <= k <= 9]))
+    if _k_reach:
+        _j_rpn = f"{_s_expr} 2 x.HoldL * {_hold_k_expr} - - 1 + j!"
+        def _lut_case_hold(kv_):
+            if kv_ == 3 and _t2_remap_idxs is not None:
+                _rm = f"j@ 1 = {_t2_remap_idxs[0]} j@ 2 = {_t2_remap_idxs[1]} {_t2_remap_idxs[2]} ? ?"
+                return f"x.HoldL 2 = {_rm} {_lut_case('j@', 3)} ?"
+            return _lut_case("j@", kv_)
+
+        _idx_by_k = "".join(f"hk@ {kv} = {_lut_case_hold(kv)} " for kv in _k_reach[:-1]) + _lut_case_hold(_k_reach[-1]) + (" ?" * (len(_k_reach) - 1))
+        _hold_mask_active = (
+            f"{_hold_k_expr} hk! {_j_rpn} "
+            f"x.HoldValid hk@ 0 > * j@ 0 > * j@ hk@ <= * "
+            f"{_idx_by_k} 0 ?"
         )
     else:
-        _hold_k_expr = "0"
-        _shadow_pick_expr = _legacy_pick_expr
-        _shadow_t_expr = _legacy_t_rpn
-        _shadow_agree_expr = "1"
-        _shadow_why_expr = "0"
+        _hold_mask_active = "0"
+    _use_hold_active = f"x.HoldValid x.HoldL 2 >= * {_hold_k_expr} 0 > * 1 {_hold_special} - * 1 {_XD} - * 1 {_fx_copy} - *"
+    # ONE pick function. Active hold slots (valid L>=2 hold, no FX/ExactDissolve/Tsuke/Orbit override, K>0) take the pure (p, L) lane:
+    # static if s >= 2L-K else a source copy. Everything else falls through to the cadence/composite pick (_legacy_pick_expr).
+    # (Equivalent to the v16.70 nested "shadow" expression, whose other branches were unreachable behind the _use_hold_active gate.)
+    _rife_pick_expr = f"{_use_hold_active} {_s_expr} 2 x.HoldL * {_hold_k_expr} - >= 2 0 ? {_legacy_pick_expr} ?"
+    _oft_a_raw = f"{_use_hold_active} x.HoldP {_oft_a_legacy} ?"
+    _oft_b_raw = f"{_use_hold_active} x.HoldQ {_oft_b_legacy} ?"
+    _mask_idx_expr = f"{_use_hold_active} {_hold_mask_active} {_mask_idx_legacy} ? 0 max {len(timesteps) - 1} min"
 
-    if HoldModelMode == "active":
-        # Active (p, L) drives 2s..5s uniform holds while preserving FXCopy, ExactDissolve, Tsuke S(4), and Orbit overrides
-        _k_reach = sorted(set([k for k in (_k2, _k3_base, _k3_hi, _k4, _k5) if 1 <= k <= 9]))
-        if _k_reach:
-            _j_rpn = f"{_s_expr} 2 x.HoldL * {_hold_k_expr} - - 1 + j!"
-            def _lut_case_hold(kv_):
-                if kv_ == 3 and _t2_remap_idxs is not None:
-                    _rm = f"j@ 1 = {_t2_remap_idxs[0]} j@ 2 = {_t2_remap_idxs[1]} {_t2_remap_idxs[2]} ? ?"
-                    return f"x.HoldL 2 = {_rm} {_lut_case('j@', 3)} ?"
-                return _lut_case("j@", kv_)
-
-            _idx_by_k = "".join(f"hk@ {kv} = {_lut_case_hold(kv)} " for kv in _k_reach[:-1]) + _lut_case_hold(_k_reach[-1]) + (" ?" * (len(_k_reach) - 1))
-            _hold_mask_active = (
-                f"{_hold_k_expr} hk! {_j_rpn} "
-                f"x.HoldValid hk@ 0 > * j@ 0 > * j@ hk@ <= * "
-                f"{_idx_by_k} 0 ?"
-            )
-        else:
-            _hold_mask_active = "0"
-        _use_hold_active = f"x.HoldValid x.HoldL 2 >= * {_hold_k_expr} 0 > * 1 {_hold_special} - * 1 {_XD} - * 1 {_fx_copy} - *"
-        _rife_pick_expr = f"{_use_hold_active} {_shadow_pick_expr} {_legacy_pick_expr} ?"
-        _oft_a_raw = f"{_use_hold_active} x.HoldP {_oft_a_legacy} ?"
-        _oft_b_raw = f"{_use_hold_active} x.HoldQ {_oft_b_legacy} ?"
-        _mask_idx_expr = f"{_use_hold_active} {_hold_mask_active} {_mask_idx_legacy} ? 0 max {len(timesteps) - 1} min"
-    else:
-        _rife_pick_expr = _legacy_pick_expr
-        _oft_a_raw = _oft_a_legacy
-        _oft_b_raw = _oft_b_legacy
-        _mask_idx_expr = _mask_idx_legacy
-
-    if _nag_on:
-        # Priority preserved: FX/Smear/Pop copy -> ExactDissolve -> (NEW, only inside confirmed Nagisa windows) -> existing v16.51 pick
-        _rife_pick_expr = (
-            f"{_fx_copy} 0 {_XD} N 2 % 6 0 ? "
-            f"x.NagisaPanActive N 2 % 2 0 ? {_rife_pick_expr} ? ? ?"
-        )
-        _oft_a_raw = f"x.NagisaPanActive 0 {_oft_a_raw} ?"
-        _oft_b_raw = f"x.NagisaPanActive 0 {_oft_b_raw} ?"
-        _mask_idx_expr = f"x.NagisaPanActive 0 {_mask_idx_expr} ?"
-
-    _max_oft = 4 if HoldModelMode == "active" else 2
+    _max_oft = 4
 
     _diag_model_expr = f"{_rife_pick_expr} p! p@ 0 = 0 p@ 1 = 1 p@ 6 = 3 2 ? ? ?"
     _in_3s = "x.R3_0 x.R3_1 + x.R3_2 + 0 >"
@@ -2807,12 +2522,12 @@ try:
         f"p@ 6 = 9 "
         f"p@ 4 >= 7 "
         f"p@ 3 = 6 "
-        + ("x.HoldValid x.HoldL 4 >= * 10 " if HoldModelMode == "active" else "")
+        + "x.HoldValid x.HoldL 4 >= * 10 "
         + f"x.Run3S 0 > 5 "
         f"x.Run3R 0 > 4 "
         f"{_in_3s} 3 "
         f"{_in_2s} 2 8 ? ? ? ? ? ? ? ? ?"
-        + (" ?" if HoldModelMode == "active" else "")
+        + " ?"
     )
     _diag_gov_expr = (
         f"1 x.NotCut - 5 "
@@ -2852,10 +2567,6 @@ try:
             RifePick=_rife_pick_expr,
             GhostT=_ghost_t_expr,
             HoldK=_hold_k_expr,
-            ShadowPick=_shadow_pick_expr,
-            ShadowT=_shadow_t_expr,
-            ShadowAgree=_shadow_agree_expr,
-            ShadowWhy=_shadow_why_expr,
             DiagShot="x.LatchedShot",
             DiagCadence=_diag_cad_expr,
             DiagReject=_diag_reject_expr,
@@ -2880,22 +2591,18 @@ try:
     # Bridge only on static-lane slots (RifePick==2) of SPW-detected 2s/3s holds (SWIn) whose every included interval has SWFine=1.
     # <<SPW_GLOBAL_BEGIN>>
     def _spw_global_exprs():
-        nm_ = {-2: "m2", -1: "m1", 0: "0", 1: "p1", 2: "p2"}
+        nm_ = {-3: "m3", -2: "m2", -1: "m1", 0: "0", 1: "p1", 2: "p2", 3: "p3"}
+        ks_ = (-3, -2, -1, 0, 1, 2, 3) if _spw_use4 else (-2, -1, 0, 1, 2)  # v16.77: window = hold length-1 each side (+-2 for <=3s, +-3 with 4s)
         ind_ = lambda k_: f"x.RifeMergeAOft {k_} + 0 >= x.RifeMergeBOft {-k_} + 0 >= *"
         def sum_(ax_):
-            terms_ = [f"{ind_(k_)} x.SW{ax_}{nm_[k_]} *" for k_ in (-2, -1, 0, 1, 2)]
+            terms_ = [f"{ind_(k_)} x.SW{ax_}{nm_[k_]} *" for k_ in ks_]
             return terms_[0] + "".join(f" {p_} +" for p_ in terms_[1:])
-        fine_ = [f"1 {ind_(k_)} 1 x.SWF{nm_[k_]} - * -" for k_ in (-2, -1, 0, 1, 2)]
-        all_ = bool(SlowPanWalkBridgeAll)
+        fine_ = [f"1 {ind_(k_)} 1 x.SWF{nm_[k_]} - * -" for k_ in ks_]
         ok_ = (
-            f"x.RifePick 2 = x.RifeMergeAOft x.RifeMergeBOft + {0 if all_ else 1} >= * x.RifeMergeAOft x.RifeMergeBOft + 2 <= * "
-            + ("1" if all_ else "x.SWIn 0 >") + " * "
+            f"x.RifePick 2 = x.RifeMergeAOft x.RifeMergeBOft + 1 >= * x.RifeMergeAOft x.RifeMergeBOft + {3 if _spw_use4 else 2} <= * "
+            "x.SWIn 0 > * "
             + fine_[0] + "".join(f" {p_} *" for p_ in fine_[1:]) + " *"
         )
-        if all_:
-            rn_ = {-2: "SWRm2", -1: "SWRm1", 0: "SWR", 1: "SWRp1", 2: "SWRp2"}
-            rigid_ = [f"1 {ind_(k_)} x.{rn_[k_]} {float(SlowPanWalkBridgeRigidMax):.6f} > * -" for k_ in (-2, -1, 0, 1, 2)]
-            ok_ += "".join(f" {p_} *" for p_ in rigid_)
         return dict(SWBr=ok_, SWBrX=f"{ok_} {sum_('X')} 0 ?", SWBrY=f"{ok_} {sum_('Y')} 0 ?")
     # <<SPW_GLOBAL_END>>
     if _spw_bridge_on:
@@ -2906,8 +2613,8 @@ try:
             _log("SlowPanWalkBridge geometry props FAILED, bridge disabled:\n" + traceback.format_exc())
 
     restrain_on = bool(_eff_limb_restrain < 1.0 and static_active)
-    _oft_a_range = (0, 1, 2, 3, 4) if HoldModelMode == "active" else (0, 1, 2)
-    _oft_b_range = (1, 2, 3, 4, 5) if HoldModelMode == "active" else (1, 2, 3)
+    _oft_a_range = (0, 1, 2, 3, 4)
+    _oft_b_range = (1, 2, 3, 4, 5)
 
     prx_a = prx_b = None
     if restrain_on:
@@ -3029,7 +2736,10 @@ try:
                     clips=[meta_2x],
                     dict=lambda: _spw_lane_exprs(fit_wh[0] / float(src_w), fit_wh[1] / float(src_h)),
                 )
-                _spw_shift(merge_a, _spw_meta, "SWPostX", "SWPostY", 9, 9)  # construction smoke-test of the post bank on the same format/length
+                if SlowPanWalkBridgeSelfTest:
+                    _t_st = time.perf_counter()
+                    _spw_shift(merge_a, _spw_meta, "SWPostX", "SWPostY", 9, 9)  # dev-only construction check of the post bank (result discarded)
+                    _log(f"SlowPanWalkBridge self-test: post bank constructed in {time.perf_counter() - _t_st:.3f}s on {tag} lane")
                 merge_b = _spw_shift(merge_b, _spw_meta, "SWPreX", "SWPreY", 10, 10)
                 _log(f"SlowPanWalkBridge active on {tag} lane (pre-align B by -S, post-shift by +t*S; integer lane px, edge-replicated)")
             except Exception:
@@ -3313,10 +3023,12 @@ try:
                 _stat_locked = True
             except Exception:
                 _log("StaticLock(static) FAILED, continuing unlocked:\n" + traceback.format_exc())
-        _log(f"static lock active: mode={StaticLockMode}:{StaticLockStyle} strict={StaticLockStrict} tol={StaticLockTol} edge={StaticLockEdge} chroma={StaticLockChroma} panUnlock={LockUnlockOnPan} dissolve/boil bypass=on")
+        _log(f"static lock active: mode={StaticLockMode} strict={StaticLockStrict} tol={StaticLockTol} edge={StaticLockEdge} chroma={StaticLockChroma} panUnlock={LockUnlockOnPan} dissolve/boil bypass=on")
 
-    # --- v16.68 InkKeep: thin-ink contrast conservation on the static (NeoRIFE nogate) lane ---
-    if InkKeep and static_active and float(InkKeepStrength) > 0.0:
+    # --- InkKeep: thin-ink contrast conservation on the NeoRIFE static lane (v16.74: static lane only, cheaper graph) ---
+    # Why static only: the Main lane carries the fast-motion frames that already cost the most GPU (1080p inference), and InkKeep's
+    # per-frame CPU chain (~20 ms) landed exactly on those frames. Thin-line fade is the slow/medium-motion problem the static lane serves.
+    if float(InkKeepStrength) > 0.0 and static_active:
         try:
             _ik_str = max(0.0, min(2.0, float(InkKeepStrength)))
             _ik_w = max(64, (src_w // 2 // 2) * 2)
@@ -3326,7 +3038,7 @@ try:
             _ik_mr = max(2, int(round(_ik_w * 12.0 / 960.0)))   # motion-proximity radius for the line-change mask
             _ik_dead = 0.03     # ignore energy deficits below 3% (static scenes stay bit-identical)
             _ik_cap = 0.60      # max extra line depth (x1.6)
-            _ik_gate = 0.03     # frame-level: skip the full-res pass unless some area wants >= this extra depth
+            _ik_gate = 0.004    # frame-level: skip the full-res pass unless the MEAN extra depth over the frame reaches this (~0.7% of the frame at full gain)
 
             def _ik_energy(gray_clip):
                 _h = core.resize.Bilinear(gray_clip, width=_ik_w, height=_ik_h, format=vs.GRAYS)
@@ -3334,6 +3046,13 @@ try:
                 return core.akarin.Expr([_c, _h], "x y -")          # black top-hat = thin dark lines
 
             _ik_es = _ik_energy(det_y)
+            _ik_dis = (
+                ("x.ExactDissolveEff 0 =" if _guard_on else "x.ExactDissolve 0 =") if ExactDissolveMerge else "1"
+            )
+            # Eligible: not a cut / exact dissolve / pan, and NOT a simple duplicate pair (IsDup with A=n, B=n+1 => A==B, nothing to conserve).
+            # Hold slots (A/B offsets > 0) stay eligible even when their own pair is a duplicate.
+            _ik_elig = f"x.NotCut 1 = {_ik_dis} * x.IsPanHold 0 = * x.IsDup 0 = x.RifeMergeAOft x.RifeMergeBOft + 0 > + 0 > *"
+
             _ik_ea = core.akarin.Select(
                 clip_src=[core.std.Interleave([_ik_es, _ik_es])] + [
                     core.std.Interleave([_shift_backward(_ik_es, k), _shift_backward(_ik_es, k)]) for k in _oft_a_range[1:]
@@ -3348,35 +3067,33 @@ try:
                 prop_src=[meta_2x],
                 expr="x.RifeMergeBOft",
             )
-            _ik_t = core.akarin.Select(
-                clip_src=[core.std.BlankClip(_ik_es, length=target_len, color=[float(_t)]) for _t in timesteps],
+            # Reference energy (1-t)*EA + t*EB. v16.74: a Select over std.Merge nodes (frames built only when selected) instead of
+            # ~33 resident constant 960x540 float BlankClips (~68 MB, plus an allocation the first time each timestep appears).
+            _ik_er = core.akarin.Select(
+                clip_src=[core.std.Merge(_ik_ea, _ik_eb, weight=[float(_t)]) for _t in timesteps],
                 prop_src=[meta_2x],
                 expr="x.RifeMergeMaskIdx",
             )
-            _ik_er = core.akarin.Expr([_ik_ea, _ik_eb, _ik_t], "x 1 z - * y z * +")
             _ik_mk = core.std.BoxBlur(
                 core.akarin.Expr([_ik_ea, _ik_eb], "x y - abs 0.015 > 1 0 ?"), hradius=_ik_mr, vradius=_ik_mr
             )
-            _ik_dis = (
-                ("x.ExactDissolveEff 0 =" if _guard_on else "x.ExactDissolve 0 =") if ExactDissolveMerge else "1"
-            )
-            _ik_elig = f"x.NotCut 1 = {_ik_dis} * x.IsPanHold 0 = *"
 
-            def _ink_keep(interp_clip):
+            def _ink_keep(interp_clip, er_clip, mk_clip):
                 _y10 = core.std.ShufflePlanes(interp_clip, 0, vs.GRAY)
                 _ei = _ik_energy(_y10)
                 _bi = core.std.BoxBlur(_ei, hradius=_ik_r, vradius=_ik_r)
-                _br = core.std.BoxBlur(_ik_er, hradius=_ik_r, vradius=_ik_r)
+                _br = core.std.BoxBlur(er_clip, hradius=_ik_r, vradius=_ik_r)
                 _gi = core.akarin.Expr(
-                    [_bi, _br, _ik_mk],
+                    [_bi, _br, mk_clip],
                     f"y x 0.0005 max / 1 - {_ik_dead:.4f} - 0 max {_ik_cap:.4f} min z 10 * 1 min * {_ik_str:.4f} *",
                 )
                 _st = core.std.PlaneStats(_gi, prop="IK")
-                _zero = core.std.SetFrameProps(interp_clip, IKMax=0.0)
-                _eval = core.akarin.PropExpr(clips=[interp_clip, _st], dict=lambda: dict(IKMax="y.IKMax"))
+                _zero = core.std.SetFrameProps(interp_clip, IKAverage=0.0)
+                _eval = core.akarin.PropExpr(clips=[interp_clip, _st], dict=lambda: dict(IKAverage="y.IKAverage"))
                 _probe = core.akarin.Select(clip_src=[_zero, _eval], prop_src=[meta_2x], expr=_ik_elig)
                 _clos = core.std.Minimum(core.std.Minimum(core.std.Maximum(core.std.Maximum(_y10))))  # 5x5 closing
-                _gfull = core.resize.Bilinear(_gi, width=_y10.width, height=_y10.height)
+                # half-float gain map (4 MB instead of 8 MB per active frame; gain <= 0.6 so fp16 precision is ample)
+                _gfull = core.resize.Bilinear(_gi, width=_y10.width, height=_y10.height, format=vs.GRAYH)
                 _yn = core.akarin.Expr([_y10, _clos, _gfull], f"x z y x - * - {_ik_floor:.1f} max x min")
                 if interp_clip.format.color_family == vs.YUV:
                     _fixed = core.std.ShufflePlanes([_yn, interp_clip, interp_clip], [0, 1, 2], vs.YUV)
@@ -3384,11 +3101,11 @@ try:
                     _fixed = _yn
                 _fixed = core.std.CopyFrameProps(_fixed, interp_clip)
                 return core.akarin.Select(
-                    clip_src=[interp_clip, _fixed], prop_src=[_probe], expr=f"x.IKMax {_ik_gate:.4f} >"
+                    clip_src=[interp_clip, _fixed], prop_src=[_probe], expr=f"x.IKAverage {_ik_gate:.4f} >"
                 )
 
-            merge_yuv = _ink_keep(merge_yuv)
-            _log(f"InkKeep active (static lane): strength={_ik_str} half-res={_ik_w}x{_ik_h} window={_ik_r} cap=x{1.0 + _ik_cap:.2f} deadband={_ik_dead}")
+            merge_yuv = _ink_keep(merge_yuv, _ik_er, _ik_mk)
+            _log(f"InkKeep active (static lane only): strength={_ik_str} half-res={_ik_w}x{_ik_h} window={_ik_r} cap=x{1.0 + _ik_cap:.2f} deadband={_ik_dead} gate(mean)={_ik_gate}")
         except Exception:
             _log("InkKeep FAILED, continuing without it:\n" + traceback.format_exc())
 
@@ -3435,13 +3152,14 @@ try:
             _g_gate_hi = max(0.05, min(0.98, float(GhostGateHi)))
             _g_gate_lo = max(0.02, min(_g_gate_hi, float(GhostGateLo)))
             _g_snap_max_cov = max(0.05, min(1.0, float(GhostSnapMaxCov)))
-            _g_snap_fill = max(0.35, min(0.85, float(GhostSnapFill)))
-            _g_snap_fill_hold = max(_g_snap_fill, min(0.92, float(GhostSnapFillHold)))
+            _g_snap_fill_hold = max(0.35, min(0.92, float(GhostSnapFillHold)))
             _g_snap_min_cov = max(0.0, min(0.05, float(GhostSnapMinCov)))
             _gs_mind = max(0.04, min(0.60, float(GhostSnapMinDiff)))
             _gs_mindev = max(0.0, min(0.40, float(GhostSnapMinDev)))
             _gs_frac = max(0.0, min(1.0, float(GhostSnapDevFrac)))
             _gs_core = max(0.40, min(0.98, float(GhostSnapCore)))
+            _g_core_w = max(_g_snap_str, max(0.0, min(1.0, float(GhostSnapCoreStrength))))
+            _g_ov_alpha = max(0.05, min(0.90, float(GhostOverlayAlpha)))
             # cs==1 within 8% of |A-B| of the timestep blend; cs==0 by 24%. Midpoint is intentionally not consulted.
             _gs_plat = 0.08
             _gs_ramp = 0.16
@@ -3546,15 +3264,18 @@ try:
             else:
                 _g_snap_hard = _g_snap_p
             _g_snap_dense = core.std.BoxBlur(_g_snap_hard, hradius=2, vradius=2)
-            _g_snap_bin_s = core.akarin.Expr([_g_snap_dense], f"x {_g_snap_fill:.6f} >= 1 0 ?")
-            _g_snap_bin_h = core.akarin.Expr([_g_snap_dense], f"x {_g_snap_fill_hold:.6f} >= 1 0 ?")
-            _g_snap_bin = core.akarin.Select(
-                clip_src=[_g_snap_bin_s, _g_snap_bin_h],
+            _g_snap_bin = core.akarin.Expr([_g_snap_dense], f"x {_g_snap_fill_hold:.6f} >= 1 0 ?")
+            _g_snap_mask = core.std.BoxBlur(_g_snap_bin, hradius=1, vradius=1)
+            # v16.73: snap only exists on HoldL>=2 slots, so the whole snap-mask chain (snap Expr, channel max, 5x5/3x3 blurs, PlaneStats)
+            # is evaluated only there; other frames read a constant GSAverage=0 (BlankClip takes no frame dependency on the chain).
+            _g_snap_stat = core.akarin.Select(
+                clip_src=[
+                    core.std.SetFrameProps(core.std.BlankClip(_g_snap_mask, length=target_len), GSAverage=0.0),
+                    core.std.PlaneStats(_g_snap_mask, prop="GS"),
+                ],
                 prop_src=[meta_2x],
                 expr="x.HoldL 2 >=",
             )
-            _g_snap_mask = core.std.BoxBlur(_g_snap_bin, hradius=1, vradius=1)
-            _g_snap_stat = core.std.PlaneStats(_g_snap_mask, prop="GS")
             _g_blob_stat = core.std.PlaneStats(_g_blob, prop="GB")
             _g_mask_stat = core.std.PlaneStats(_g_mask_lo, prop="GM")
             _g_ab_stat = core.std.PlaneStats(_g_ab_bin, prop="GAB")
@@ -3654,11 +3375,25 @@ try:
                     _g_bits = src_clip.format.bits_per_sample
                     _g_peak = (1 << _g_bits) - 1
                     _g_blank_y = core.std.BlankClip(det_y, length=target_len)
-                    _g_up = core.resize.Bilinear(_g_snap_mask, width=src_w, height=src_h, format=vs.GRAYS)
+                    # v16.76b weight map at probe res (x = feathered 0..1 snap mask: ~1/3 one cell outside the core, ~2/3 one cell inside, 1.0 from two cells inside):
+                    #   base = x * GhostSnapStrength                       -> EXACTLY the v16.75 map (no growth outside the detected core; v16.76 first cut doubled the outer ring and pasted keyframe over clean pixels)
+                    #   boost = clamp((x-0.8)*5,0,1) * (core - strength)       -> extra weight only >=2 cells deep; 0 when GhostSnapCoreStrength <= GhostSnapStrength
+                    # The keyframe is UNWARPED, so more weight = more misalignment against the interpolated neighbours; the knob is opt-in for that reason.
                     _g_snap_w = _g_snap_str if _g_snap_str > 0.0 else 0.75
+                    _g_snap_wmap = core.akarin.Expr(
+                        [_g_snap_mask],
+                        f"x {_g_snap_w:.6f} * x 0.8 - 5 * 0 max 1 min {_g_core_w - _g_snap_w:.6f} * +",
+                    )
+                    _g_up = core.resize.Bilinear(_g_snap_wmap, width=src_w, height=src_h, format=vs.GRAYS)
+                    # (overlay alpha below is driven by the same weight map, so the tint shows the real snap footprint)
+                    _g_ov_hi = core.akarin.Expr(
+                        clips=[_g_blank_y, _g_up],
+                        expr=f"y {1.0 / max(_g_core_w, 0.001):.6f} * 0 max 1 min {_g_ov_alpha:.6f} * {_g_peak} *",
+                    )
+                    # v16.76: the flat snap weight is gone; the per-pixel weight map is built from the 480x270 mask just above.
                     _g_mask_hi = core.akarin.Expr(
                         clips=[_g_blank_y, _g_up],
-                        expr=f"y {_g_snap_w:.6f} * 0 max 1 min {_g_peak} *",
+                        expr=f"y 0 max 1 min {_g_peak} *",
                     )
                     if _g_snap_str > 0.0:
                         _g_snapped = core.std.MaskedMerge(
@@ -3671,9 +3406,10 @@ try:
                             out_clip, length=target_len,
                             color=[int(_g_peak * 0.42), int(_g_peak * 0.85), int(_g_peak * 0.95)] if src_clip.format.num_planes >= 3 else int(_g_peak * 0.75),
                         )
-                        _g_snapped = core.std.MaskedMerge(_g_snapped, _g_magenta, _g_mask_hi, planes=[0, 1, 2] if src_clip.format.num_planes >= 3 else [0], first_plane=True)
+                        _g_snapped = core.std.MaskedMerge(_g_snapped, _g_magenta, _g_ov_hi, planes=[0, 1, 2] if src_clip.format.num_planes >= 3 else [0], first_plane=True)
                 _g_snap_cond = (
                     f"{_g_lane_y} "
+                    f"y.HoldL 2 >= * "
                     f"1 y.IsPanHold - * "
                     + ("y.SWBr 0 = * " if _spw_bridge_on else "")
                     + f"x.GhostGate 0 = * "
@@ -3691,7 +3427,7 @@ try:
             _log(
                 f"GhostProbe active v16.67 (@{_gw}x{_gh}, lanes={'main+static' if _g_probe_main else 'static-only'}, perf={_PERF_GHOST_V1667}, "
                 f"gate={_g_gate_on}[{_g_gate_lo:.2f}..{_g_gate_hi:.2f}], "
-                f"snap={_g_snap_str:.2f} fill={_g_snap_fill:.2f}/{_g_snap_fill_hold:.2f} core={_gs_core:.2f} "
+                f"snap(rim)={_g_snap_str:.2f} snap(core)={_g_core_w:.2f} fill={_g_snap_fill_hold:.2f}(HoldL>=2 only) core={_gs_core:.2f} "
                 f"minDiff={_gs_mind:.2f} minCov={_g_snap_min_cov:.5f} overlay={GhostOverlay})"
             )
         except Exception:
@@ -3821,27 +3557,27 @@ try:
             if hasattr(core.text, "Text"):
                 if DiagHUDProfile == "exp":
                     _legend = (
-                        f"ADAPTIVE HYBRID v16.68 EXP (#3 det_shift + #4 fill-core snap) | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
-                        f"GhostScore=probe (gate {GhostGateLo:.2f}..{GhostGateHi:.2f}) | GhostSnapCov=fill-core mask, NOT score*0.75 | snap={GhostSnapStrength:.2f} only if SnapCov>0 | fill={GhostSnapFill:.2f} hold={GhostSnapFillHold:.2f}"
+                        f"ADAPTIVE HYBRID v16.77 EXP (#3 det_shift + #4 fill-core snap) | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
+                        f"GhostScore=probe (gate {GhostGateLo:.2f}..{GhostGateHi:.2f}) | GhostSnapCov=fill-core mask, NOT score*0.75 | snap={GhostSnapStrength:.2f} rim/{GhostSnapCoreStrength:.2f} core only if SnapCov>0 | fill={max(0.35, min(0.92, float(GhostSnapFillHold))):.2f} (HoldL>=2 only)"
                     )
                 elif DiagHUDProfile == "ghost":
                     _legend = (
-                        f"ADAPTIVE HYBRID v16.68 GHOST TRIAGE | static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) NeoRIFE={'lanes=' + str(NeoRIFELanes) if UseNeoRIFE else 'off'}\n"
+                        f"ADAPTIVE HYBRID v16.77 GHOST TRIAGE | static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) NeoRIFE={'lanes=' + str(NeoRIFELanes) if UseNeoRIFE else 'off'}\n"
                         "RifePick 0=copy 1=main RIFE(426) 2=static lane 6=exact dissolve | GhostT=t of this slot | HoldL, AOft/BOft: A=F[n-AOft], B=F[n+BOft+1] | IsPanHold, UseMain1s, IsMove=lane routing flags | LKAverage=ink-lock coverage | SWBr/SWBrX=pan bridge applied / pan sum (src px)"
                     )
                 elif DiagHUDProfile == "swalk":
                     _legend = (
-                        f"ADAPTIVE HYBRID v16.68 SLOWPANWALK | rescue={_spw_on} bridge={_spw_bridge_on} | static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
-                        f"SWR=pan-comp residual of pair n->n+1 (hold<={SlowPanWalkHoldMax:.4f}, step pulse x{SlowPanWalkPulseRatio:.2f}) | SWVx/y=pan px/f | SlowPanWalk=1 held pair | SWRm2..p3 = R at pairs n-2..n+3 | SlowPanWalk 2=2s hold, 31/32=1st/2nd quiet of 3s hold | SWWhy3 = same bits for the 3s test (pulses at n-1 and n+2) | SWWhy bits 1:range 2:pulse(n-1) 4:pulse(n+1) 8:SWG x5 16:slow 32:center<=HoldMax 64:TsukeMix=0 (127 = hold) | SWBr=1 bridge applied to this slot, SWBrX = pan sum S (src px) over the A->B intervals | HoldL=hold length when active"
+                        f"ADAPTIVE HYBRID v16.77 SLOWPANWALK | rescue={_spw_on} bridge={_spw_bridge_on} | static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
+                        f"SWR=pan-comp residual of pair n->n+1 (hold<={SlowPanWalkHoldMax:.4f}, step pulse x{SlowPanWalkPulseRatio:.2f}) | SWVx/y=pan px/f | SlowPanWalk=0 none | SWRm2..p3 = R at pairs n-2..n+3 | SlowPanWalk 2=2s hold, 31/32=1st/2nd quiet of 3s hold, 41/42/43=quiet pairs of a 4s hold (SlowPanWalkMaxLen=4) | SWWhy3 = same bits for the 3s test (pulses at n-1 and n+2) | SWWhy bits 1:range 2:pulse(n-1) 4:pulse(n+1) 8:SWG x5 16:slow 32:center<=HoldMax 64:TsukeMix=0 (127 = hold) | SWBr=1 bridge applied to this slot, SWBrX = pan sum S (src px) over the A->B intervals | HoldL=hold length when active"
                     )
                 elif DiagHUDProfile == "bright":
                     _legend = (
-                        f"ADAPTIVE HYBRID v16.68 bright+lock HUD | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
+                        f"ADAPTIVE HYBRID v16.77 bright+lock HUD | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
                         f"Cand/PersistOK: 0/1 (-1=off) | BC2Fwd/Prv vs BC1Max*{BrightPersistRatio:.2f} | th_coh=max({BrightCohThresh:.3f}, 2.2*NFB, 0.75*NFR)"
                     )
                 else:
                     _legend = (
-                        f"ADAPTIVE HYBRID v16.68 compact HUD | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) | hold={HoldModelMode}\n"
+                        f"ADAPTIVE HYBRID v16.77 compact HUD | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) | hold={HoldModelMode}\n"
                         f"BrightNormPersistOK / BrightCohPersistOK: -1 = bright detector unavailable, 0/1 = branch persistence verdict"
                     )
                 out_clip = core.text.Text(out_clip, text=_legend, alignment=1)
@@ -3858,7 +3594,7 @@ try:
             if _measure_lk:
                 _hud_props.append("LKAverage")
             _hud_props += [
-                "ExactDissolve", "HoldL", "HoldP", "HoldK", "ShadowPick", "ShadowT", "ShadowAgree", "ShadowWhy",
+                "ExactDissolve", "HoldL", "HoldP", "HoldK",
                 "DDiff", "BMax", "RMax", "PanCov", "RifePick",
                 "RifeMergeAOft", "RifeMergeBOft", "RifeMergeMaskIdx",
                 "R3_0", "R3_1", "R3_2", "R2_0", "R2_1", "Run3R", "Run3S", "OutputParity", "PopCopy", "SmearCopy",
@@ -3869,8 +3605,6 @@ try:
                 _hud_props = _hud_props + ["SmearFrame"]
             if _hammer_active:
                 _hud_props = _hud_props + ["HammerSmear"]
-            if _nag_on:
-                _hud_props = _hud_props + ["NagisaPanActive", "NagisaPanG", "NagisaPanPulse", "NagisaPanResid"]
             if _guard_on:
                 _hud_props = _hud_props + ["ExactDissolveRaw", "ExactDissolveEff", "PanEvidence", "PanRaw", "IsPanHold", "TsukeMix", "LShift"]
             if det_shift is not None and (DiagExport or PanShiftAlways or (_guard_on and PanEvidenceMode in ("shift", "hybrid"))):
@@ -3882,11 +3616,6 @@ try:
                     "BRMax", "BEMax", "BC1Max", "BC2FwdMax", "BC2PrvMax", "NoiseFloorB", "NoiseFloorR",
                     "BrightMot",
                 ] + _hud_props
-            if NagisaLocalProbe:
-                _hud_props = _hud_props + [
-                    "CharDiffAvg", "CharDiffMax", "CharSkip2Avg", "CharSkip3Avg",
-                    "BgDiffAvg", "BgDiffMax", "BgSkip2Avg", "BgSkip3Avg", "CharBgRatio", "CharPulseRatio",
-                ]
             if DiagExport:
                 _hud_props = _hud_props + [
                     "RawMot", "NoiseFloorR", "DMAverage", "DMMax", "DCAverage",
@@ -3922,10 +3651,10 @@ try:
             out_clip = core.text.FrameProps(out_clip, props=_hud_props, alignment=7)
             if DiagHUD and hasattr(core.text, "Text"):
                 _legend = (
-                    f"ADAPTIVE HYBRID v16.68 | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) | hold={HoldModelMode} | audit={len(_audit_notes)} notes\n"
+                    f"ADAPTIVE HYBRID v16.77 | strictLock={StaticLockStrict} | main={_main_impl} static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) | hold={HoldModelMode} | audit={len(_audit_notes)} notes\n"
                     f"Shot: 0=Hold/Cut 1=3sStd 2=Pan 3=Action1s 4=JitterFX | Model: 0=Copy 1=Main 2=Static 3=Merge\n"
                     f"Cad:  0=Copy 1=1sMain 2=2s 3=F5 4=R4 5=S4 6=H2 7=Orbit 8=StatHold 9=Dissolve 10=4s/5s | LK=LockFrac\n"
-                    f"Gov:  0=None 1=Budg 2=Tsuke 3=Conf 4=FXCopy 5=Cut 6=MemHold 7=Dissolve | ShadowWhy: 0=Agree 1=Long4/5 2=Edge/Mix 3=Tsuke/Orb 4=BudgT"
+                    f"Gov:  0=None 1=Budg 2=Tsuke 3=Conf 4=FXCopy 5=Cut 6=MemHold 7=Dissolve"
                 )
                 out_clip = core.text.Text(out_clip, text=_legend, alignment=1)
             _log(f"wide HUD active ({len(_hud_props)} props, cap={DiagHUDMaxProps}): {_hud_props}")
@@ -3950,6 +3679,10 @@ try:
             _ap_props += ["ExactDissolveEff", "PanEvidence"]
         out_clip = core.std.CopyFrameProps(out_clip, meta_2x, props=_ap_props)
 
+    # Lookahead of the routing chain in SOURCE frames: det needs n+1 (n+5 with SlowPanWalkRescue: hold window +1, S +3 (+4 with SlowPanWalkMaxLen=4), next-frame blur +1),
+    # and det_p4 reads det 4 frames further ahead. mpv buffered-frames must exceed this plus the frames in flight (verified: 24 for 9).
+    _la_src = ((6 if _spw_use4 else 5) if _spw_on else 1) + 4
+    _log(f"routing lookahead ~{_la_src} source frames -> set mpv vapoursynth buffered-frames >= {_la_src + 15} (24 verified clean at 9; other values are formula estimates - benchmark for dropped frames)")
     out_clip = core.std.SetFrameProps(out_clip, _DurationNum=out_fps.denominator, _DurationDen=out_fps.numerator)
     out_clip.set_output()
     _log(
@@ -3957,7 +3690,7 @@ try:
         f"@ {out_fps.numerator}/{out_fps.denominator} fps | impl main={_main_impl} static={_static_impl} | "
         f"static lane {stat_wh[0]}x{stat_wh[1]} (pad mod{_stat_align}) | hold={HoldModelMode}(K={_hold_k_map}) dissolveMerge={ExactDissolveMerge} | "
         f"adaptive={AdaptiveGov} shots={ShotProfiles} audit={len(_audit_notes)} | limb restraint {'x%.2f' % _eff_limb_restrain if restrain_on else 'off'} | "
-        f"tsuke={tsuke_mode if tsuke_on else 'off'} | lock={StaticLockMode}:{StaticLockStyle}{'+uv' if (StaticLockMode != 'off' and StaticLockChroma) else ''} | hud={DiagHUD}"
+        f"tsuke={tsuke_mode if tsuke_on else 'off'} | lock={StaticLockMode}{'+uv' if (StaticLockMode != 'off' and StaticLockChroma) else ''} | hud={DiagHUD}"
     )
 except Exception:
     _log("INIT ERROR:\n" + traceback.format_exc())
