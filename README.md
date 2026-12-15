@@ -7,7 +7,7 @@ The word *hybrid* describes the two-lane processing architecture and its cadence
 > [!IMPORTANT]
 > ## Critical mpv VapourSynth buffering requirement
 >
-> Use **`buffered-frames=24:concurrent-frames=8 or buffered-frames=8:concurrent-frames=24`** in the VapourSynth filter options.
+> Use **`buffered-frames=24:concurrent-frames=8`** in the VapourSynth filter options.
 >
 > ```ini
 > vf=vapoursynth="~~/vs/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=24:concurrent-frames=8
