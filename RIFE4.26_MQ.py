@@ -11,13 +11,14 @@ import vapoursynth as vs
 core = vs.core
 _UV_KW = {}
 
-# === Quick Config (v16.75: v16.74 + MainDwell restored to v16.68 behaviour with NeoRIFE (removes the extra forward lookahead), startup lookahead log) ===
+# === NeoRTX audit pass applied (SmearKeepDup / PanHoldTsukeLocal / StepGapAsStep: each False = original behaviour) ===
+# === Quick Config (Adaptive Hybrid v16.75: v16.74 + MainDwell restored to v16.68 behaviour with NeoRIFE (removes the extra forward lookahead), startup lookahead log) ===
 StaticRifeMaxH = 832                # 1472x832 (mod-64, 1.2247 MP) -> 0-drop headroom beside Anime4K on 6 GB VRAM
-GpuBudgetMPs = 48.0                 # 48.0 * 0.98 = 47.04 MP/s -> steady R(4) holds + Main426 Tsuke parallax
+GpuBudgetMPs = 50.5                 # 48.0 * 0.98 = 47.04 MP/s -> steady R(4) holds + Main426 Tsuke parallax
 Static2s = "full"                   # "full" (3 inf: 0.25,0.5,0.75) | "balanced" (2 inf) | "half" (1 inf) | "off"
 Static3s = "F5"                     # "F5" (5 inf when budget permits; PlainPan3Mode="steady" holds 832p at smooth R4) | "R4" | "H2" | "off"
-Static2sTRemap = (0.25, 0.365, 0.485)  # v16.61: timesteps fed to the static lane for the 3 interpolated slots of a 2s hold (K=3, Static2s="full", HoldModelMode="active") instead of the uniform (0.25, 0.5, 0.75). Fitted from mpv screenshots (apparent progress A->B was 0.26/0.78/0.86 at t=.25/.5/.75, i.e. two fast steps then a stall). Strictly increasing, in (0,1). None = uniform (old behaviour). Only HoldL==2 slots are affected; 3s+ holds keep their own timesteps. GhostT shows the remapped t.
-TsukeMode = "S4"                    # used only when TsukeParallax=False: "S4" (safe 3-Main+1-Static budget) | "F5" (5-Main F[n]->F[n+3])
+Static2sTRemap = None  # v16.61: timesteps fed to the static lane for the 3 interpolated slots of a 2s hold (K=3, Static2s="full", HoldModelMode="active") instead of the uniform (0.25, 0.5, 0.75). Fitted from mpv screenshots (apparent progress A->B was 0.26/0.78/0.86 at t=.25/.5/.75, i.e. two fast steps then a stall). Strictly increasing, in (0,1). None = uniform (old behaviour). Only HoldL==2 slots are affected; 3s+ holds keep their own timesteps. GhostT shows the remapped t.
+TsukeMode = "F5"                    # used when TsukeParallax=False or slow-drift RunTk=0: "S4" | "F5" (5-Main F[n]->F[n+3])
 PlainPan3Mode = "steady"            # "steady" (smooth constant R4 without F5<->R4 flips) | "duty" (first-pan F + 1/2 F + R) | "full" (pure F)
 PanDutyLookback = "auto"            # "auto" (mpv-safe 12f cap on live streams; 360-hold on seekable files) | "short" | "long"
 LimbRestrain = 0.50                 # 0.50 = golden 426 default; auto-set to 1.0 on nogate NeoRIFE static when NeoRIFEAutoUniformT=True
@@ -26,12 +27,12 @@ AdaptiveGov = False                  # True: cadence confidence + hysteresis mem
 ShotProfiles = False                 # True: classify 0=Hold/Cut, 1=Acting, 2=Pan, 3=Action1s, 4=FX
 DiagHUD = False                     # False = clean anime playback (+ skips LKAverage PlaneStats); set True when inspecting/tuning
 TsukeDebug = False                  # True: appends detailed detector/mask props when DiagHUD or TsukeDebug is on
-DiagHUDCompact = True               # True (with DiagHUD=True, TsukeDebug=False): compact HUD (<=16 FrameProps); False = capped wide HUD
-DiagHUDProfile = "exp"              # "core" (14-prop cadence/lock) | "bright" (16-prop bright-branch) | "exp" (16-prop #3 det_shift + #4 GhostGuard) | "swalk" (<=16-prop SlowPanWalk calibration) | "ghost" (15-prop ghost triage)
+DiagHUDCompact = False               # True (with DiagHUD=True, TsukeDebug=False): compact HUD (<=16 FrameProps); False = capped wide HUD
+DiagHUDProfile = "bright"              # "core" (14-prop cadence/lock) | "bright" (16-prop bright-branch) | "exp" (16-prop #3 det_shift + #4 GhostGuard) | "swalk" (<=16-prop SlowPanWalk calibration) | "subtle" (14-prop hold validity + smear-test inputs: HoldValid/EndIsStep/IsStep/SmearFrame/SmearMin/SmearOut/SmearDM) | "ghost" (15-prop ghost triage)
 DiagHUDMaxProps = 32                # hard cap on wide/TsukeDebug FrameProps so core.text.FrameProps never overflows text-plugin prop budget
 AuditPropPassthrough = False        # offline audit helper: copies routing/audit FrameProps onto out_clip without drawing OSD text
-DebugLog = False
-LogPath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rife_debug.log")
+DebugLog = True
+LogPath = os.path.join(os.environ.get("LOCALAPPDATA", os.path.dirname(os.path.abspath(globals().get("__file__", ".")))), "rife_debug.log")
 
 # --- Hold-Length (p, L) Timing Model & Exact Dissolve Merge ---
 HoldModelMode = "active"            # FIXED (v16.71): HoldModel (p, L) is the only pick driver; shadow/off modes and the Shadow* diagnostics were removed
@@ -46,9 +47,9 @@ DissolveMaxPeak = 0.055             # max DMMax peak residual (rejects pans with
 # --- Hybrid Model & NeoRIFE Discipline ---
 ModelID = 426                       # RIFE 4.26 (occlusion-gated -> cleanly separates moving limbs across detailed static faces)
 FallbackModelID = 4251
-UseNeoRIFE = False                  # False = RIFEMerge(426) on both lanes; True = NeoRIFE ONNX on NeoRIFELanes
+UseNeoRIFE = False                  # False = occlusion-gated linear-t RIFEMerge(426) on both lanes
 NeoRIFELanes = "static"               # "static" | "main" | "both" | "off" (used only when UseNeoRIFE=True). v16.70 default "both": one NeoRIFE model family on both lanes, no second RIFE(426) engine in VRAM; InkKeep covers both lanes, LocLimbMain auto-skips
-NeoRIFEPath = r"vs-plugins\models\55ai\NeoRIFE_v1_5_fp16_nogate.onnx"
+NeoRIFEPath = os.path.join("vs-plugins", "models", "55ai", "rife_v4.26.onnx")
 NeoRIFEInvertT = False              # flips NeoRIFE mask only (post-limb-restraint); RIFEMerge fallback is uninverted
 NeoRIFEAutoUniformT = True          # True: forces uniform t (1.0) on nogate NeoRIFE static lane to prevent double-layered limbs
 
@@ -97,11 +98,18 @@ ChromaDetDiff = True                # True: includes 128x72 U/V diff so isolumin
 ChromaMotScale = 0.75               # chroma diff scale relative to luma thresholds
 PanNoisePixThresh = 0.022           # adaptive PanCov pixel threshold used when NoiseFloorB >= 0.008 (stops grain/fog spoofing Pan3)
 
-SmearCopy = True                    # True: outputs clean 24fps source copies around isolated A->S->B smears & sub-cut impact frames
+SmearCopy = True                   # False = never bypass limb transitions with 4-frame RifePick=0 source copies
+SmearKeepDup = True                # AUDIT fix 1: True = SmearCopy no longer clears IsDup. A smear transition always has BMax >= SmearMinBMax so base IsDup is already 0 there; the clear only fired on IsDup set by Tsuke MixDup / SlowPanWalk, erasing their cadence state and truncating HoldP/HoldQ. RifePick=0 copies, the IsStep clear and the EndIsStep veto are unchanged. False = original.
+PanHoldTsukeLocal = True           # AUDIT fix 2: True = IsPanHold uses the current-frame TsukeMix only (same locality as TsukeHold). False = original +-2 frame TsukeMix OR (bleeds pan-hold routing into neighbouring non-Tsuke frames).
+DupNoiseDiscriminator = True       # AUDIT fix 4: reclassify weak "changes" as noise-duplicates when the blurred peaks of the pair, its neighbour pair and the skip pair (n,n+2) are all comparable (stationary), small, and do not accumulate. Real steps leave one neighbour quiet; real motion accumulates in the skip diff. Runs AFTER Tsuke/SlowPanWalk and never touches pairs they claimed (TsukeMix / SPWClaimed); PanCov>=PanHysteresisCov (pans) and unblurred detail/edge/chroma/bright rescues veto. False = original.
+NoiseDupMax = 0.016                # ceiling (128x72 blurred peak) for the discriminator; anything above is never reclassified. Internal constants: three peaks within 0.60 of each other, skip peak <= 1.35x pair peak, skip mean <= 1.45x pair mean (floor 0.002).
+StepGapAsStep = True               # AUDIT fix 3: True = one shared step definition (IsStepEff) used by R3/R2 cadence AND closes the DDiff gap (DupMaxStep..SceneChangeThresh, low PanCov, not cut/pan/smear/pop/dup) that EndIsStep already accepts. False = R3/R2 use raw IsStep (original).
 SmearMinBMax = 0.070                # min(|n-1 vs n|, |n vs n+1|) 128x72 blurred peak required for smear/impact guard
 SmearMinMidDev = 0.055              # min |n - 0.5*(n-1 + n+1)| peak residual (rejects dissolves & linear steps)
 SmearIsoRatio = 2.0                 # bilateral spike must exceed both adjacent transitions by >= this ratio
-HammerSmearRescue = True            # Calibrated 256x144 HMax/EMax thin-smear rescue (weapons/whips/limbs below SmearMinBMax; needs SmearCopy=True)
+SmearRecurVeto = True               # v16.77 opt-in: a smear candidate that ALSO fired 3 source frames earlier is a repeating cadence (phase-offset layered 3s walk), not an isolated smear -> do not copy. Past frames only (no extra lookahead), so the first occurrence in a walk is still copied once. Measured on Clannad: false positives recur every 3 frames; real smears are rare isolated events (not yet validated on real smears).
+Layered3sBridge = True              # bridges staggered 3s mosaic walks (Dup, Step, Step, Dup with SmearNC<=0.006) across S0->S3
+HammerSmearRescue = False           # False = prevent thin limb swings from triggering SmearCopy jumps
 HammerMinHMax = 0.175               # min per-transition DarkGain-scaled HMax strength (min of outgoing/incoming) for a hammer candidate
 HammerMinEMax = 0.140               # min per-transition DarkGain-scaled EMax strength (min of outgoing/incoming) for a hammer candidate
 HammerIsoRatio = 2.25               # strength must exceed the larger neighbor transition (n-2->n-1, n+1->n+2) by >= this ratio
@@ -153,7 +161,7 @@ GhostGateLo = 0.20                  # hysteresis release threshold over trailing
 GhostOverlay = False                # True: tints detected ghost blobs magenta for visual inspection (v16.76: tint is now translucent, see GhostOverlayAlpha, so the snapped result stays visible under it)
 GhostSnapCoreStrength = 0.75        # v16.76b: extra keyframe weight ONLY deep inside the snap core (>=2 probe cells from the mask edge); never below GhostSnapStrength. 0.75 (= GhostSnapStrength) is an exact no-op, i.e. the v16.75 weight map. Raise to ~0.85-0.9 to remove more crossfade residue; 1.0 pastes the UNWARPED keyframe at full opacity and can pop/misalign when the limb moved far.
 GhostOverlayAlpha = 0.40            # v16.76: magenta opacity of the GhostOverlay tint (independent of snap weight, so the repaint underneath can be judged)
-InkKeepStrength = 1.0               # thin-ink contrast conservation on the NeoRIFE static lane (v16.74: static lane only); the only InkKeep knob, 0.0 = off. 1.0 restores ~the measured loss; >1.0 overshoots thin lines and wider lines, keep <= 1.25
+InkKeepStrength = 0.0               # thin-ink contrast conservation on the NeoRIFE static lane (v16.74: static lane only); the only InkKeep knob, 0.0 = off. 1.0 restores ~the measured loss; >1.0 overshoots thin lines and wider lines, keep <= 1.25
 SlowPanWalkRescue = True            # MPV REQUIREMENT: set buffered-frames=24 (or higher) in mpv.conf - SPW -> det -> det_p4 looks ~9 source frames (~22 output frames in flight) ahead; buffered-frames=20 dropped frames, 24 verified clean. Active: slow tracking pan + small FG character on 2s/3s -> cadence override (IsDup/IsStep) from cheap 256x144 9-tap pan tracker; builds 0 nodes when False
 SlowPanWalkBridge = True            # Active (needs SlowPanWalkRescue, HoldModelMode="active"): pan-aligned 2s+3s cel bridge before static-lane RIFE, shifted back by +t*(v[n]+v[n+1])
 SlowPanWalkPulseRatio = 1.35        # character-step pulse: pan-compensated residual must be >= ratio x BOTH neighbouring transitions
@@ -203,13 +211,13 @@ StaticLockStrict = True             # True: requires B-side edge + 3x3 A/B patch
 MainEdgeSharpen = 0.0
 StaticEdgeSharpen = 0.10
 
-VSThreads = 6                       # 8 avoids excess threads parking on two single-stream TRT engines
+VSThreads = 8                       # 8 avoids excess threads parking on two single-stream TRT engines
 VSCacheMB = 2560
 UseTrtRtx = False
-MainNumStreams = 2
+MainNumStreams = 1
 StaticNumStreams = 1
 MainCudaGraph = "auto"              # "auto" (True for mod-64 426, False for 4251/NeoRIFE main on 6 GB VRAM) | True | False
-StaticCudaGraph = False
+StaticCudaGraph = True
 WorkspaceMB = 256
 BuilderOptLevel = 4
 TilingOptLevel = 0
@@ -256,12 +264,12 @@ OrbitStepCadence = True
 TsukePanCadence = True
 TsukePulseRatio = 1.30
 TsukePulseGap = 0.004
-TsukeBaseMin = 0.004
+TsukeBaseMin = 0.0028
 TsukeSteady = 0.50
 TsukeParallax = True                # True = adjacent F[n]->F[n+1] @ 0.5 via Main 426 on all RunTk odd slots (smooth 48fps BG, zero 3f smear/budget drop); False = TsukeMode (S4/F5)
 
 EngineCacheDir = os.path.join(
-    os.environ.get("LOCALAPPDATA", os.path.dirname(os.path.abspath(__file__))),
+    os.environ.get("LOCALAPPDATA", os.path.dirname(os.path.abspath(globals().get("__file__", ".")))),
     "vsmlrt_trt_cache",
 )
 
@@ -281,7 +289,9 @@ def _init_log():
     if not DebugLog:
         return
     try:
-        os.makedirs(os.path.dirname(LogPath), exist_ok=True)
+        _log_dir = os.path.dirname(LogPath)
+        if _log_dir:
+            os.makedirs(_log_dir, exist_ok=True)
         with open(LogPath, "w", encoding="utf-8") as f:
             now = datetime.datetime.now()
             f.write(f"RIFE DEBUG LOG v16.77-AdaptiveHybrid (FillCoreSnap + StaticGhostProbe + Steady Pan3 + SlowPanWalk)  {now.strftime('%Y-%m-%d %H:%M:%S')}\n")
@@ -319,21 +329,56 @@ def _call_filtered(fn, *args, **kwargs):
 
 
 def _resolve_onnx_path(rel_or_abs: str):
-    p = os.path.expanduser(rel_or_abs)
-    if os.path.isabs(p) and os.path.isfile(p):
-        return p
+    rel_norm = os.path.normpath(os.path.expanduser(rel_or_abs))
+    if os.path.isfile(rel_norm):
+        return os.path.abspath(rel_norm)
+
     here = os.path.dirname(os.path.abspath(globals().get("__file__", ".")))
+    base = os.path.basename(rel_norm)
+    common_dirs = (
+        "",
+        "models",
+        "vs-plugins",
+        os.path.join("vs-plugins", "models"),
+        os.path.join("vs-plugins", "models", "55ai"),
+        os.path.join("plugins", "models"),
+        os.path.join("vapoursynth64", "plugins", "models"),
+    )
+
     cur = here
     for _ in range(8):
-        cand = os.path.join(cur, rel_or_abs)
-        if os.path.isfile(cand):
-            return cand
+        for sub in common_dirs:
+            for tail in (rel_norm, base):
+                cand = os.path.join(cur, sub, tail) if sub else os.path.join(cur, tail)
+                if os.path.isfile(cand):
+                    return os.path.abspath(cand)
         parent = os.path.dirname(cur)
         if parent == cur:
             break
         cur = parent
-    return None
 
+    # Bounded recursive scan under script folder (and parent) for exact filename or NeoRIFE*.onnx
+    scan_bases = [here] + ([os.path.dirname(here)] if os.path.dirname(here) != here else [])
+    fallback_hits = []
+    is_neo = "neorife" in base.lower()
+    for root_dir in scan_bases:
+        base_depth = root_dir.rstrip(os.sep).count(os.sep)
+        for cur_dir, dirs, files in os.walk(root_dir):
+            if cur_dir.rstrip(os.sep).count(os.sep) - base_depth >= 5:
+                dirs[:] = []
+                continue
+            for fn in files:
+                if not fn.lower().endswith(".onnx"):
+                    continue
+                if fn.lower() == base.lower():
+                    return os.path.abspath(os.path.join(cur_dir, fn))
+                if is_neo and "neorife" in fn.lower():
+                    fallback_hits.append(os.path.abspath(os.path.join(cur_dir, fn)))
+
+    if fallback_hits:
+        fallback_hits.sort(key=lambda p: ("fp16" not in p.lower(), "nogate" not in p.lower(), len(p)))
+        return fallback_hits[0]
+    return None
 
 def _scaled_dims(w: int, h: int, max_h: int, align64: bool, max_w: int = 0):
     fits_h = (max_h <= 0 or h <= max_h)
@@ -769,7 +814,7 @@ try:
     _log(f"lane 3s  Static    {stat_wh[0]}x{stat_wh[1]} (mod{_stat_align}) {infs_3s:5.1f} inf/s = {_stat_mp * infs_3s:5.1f} MP/s [{mode3}/tsuke={tsuke_mode}]")
 
     _pan_seq_long = (PanDutyLookback == "long") or (PanDutyLookback == "auto" and src_clip.num_frames < 10_000_000)
-    _tsuke_uses_main_f5 = bool(tsuke_mode == "F5" and _use_neo_static and _main_can_s4 and not TsukeParallax)
+    _tsuke_uses_main_f5 = bool(tsuke_mode == "F5" and _use_neo_static and _main_can_s4)
     if _gov3_on:
         _duty_desc = (
             f"onset-locked F + duty 1/{_duty_3s} + R ({'360-hold' if _pan_seq_long else '6f mpv-safe'})"
@@ -976,6 +1021,15 @@ try:
                 prop="DC",
             )
             _log(f"exact dissolve midpoint test active (DDiff>={DissolveMinDiff:.3f}, resPix<={DissolveResPix:.3f}, cov<={DissolveMaxCov:.2f}, ratio<={DissolveMeanRatio:.2f}, peak<={DissolveMaxPeak:.3f})")
+
+    det_new_cov = None
+    if _smear_on:
+        # v16.77 diagnostic only (no behaviour change): SNAverage = fraction of 128x72 cells where frame n differs from BOTH n-1 and n+1 by >= 0.03.
+        # A single-frame hold between phase-offset layered cadences is a mosaic of its neighbours -> ~0; a real smear introduces new drawing -> larger.
+        det_new_cov = core.std.PlaneStats(
+            core.akarin.Expr(clips=[det_base, det_prev, det_next], expr="x y - abs x z - abs min 0.030000 >= 1 0 ?"),
+            prop="SN",
+        )
 
     det_skip_blk = det_skip_c = None
     if AdaptiveNoiseFloor or _smear_on or _pop_on:
@@ -1374,6 +1428,10 @@ try:
                 f"y.RMax {_nf_r_close} > x.BMax {CloseupBlurFloor:.6f} dg@ / > * + "
                 f"{_hi_mot} + {_edge_mot} + {_cuv_mot} + {_br_mot_total} + 0 >"
             ),
+            RawMotStrong=(
+                f"{_dg_raw_calc} dg! "
+                f"{_hi_mot} {_edge_mot} + {_cuv_mot} + {_br_mot_total} + 0 >"
+            ),
             RMax="y.RMax",
             DarkGain=_dg_raw_calc,
             **_br_dbg_props,
@@ -1390,6 +1448,7 @@ try:
             PrevRawMot="x.RawMot y.RawMot + 0 >",
             Prev1Mot="x.RawMot",
             CurRawMot="z.RawMot",
+            CurRawMotStrong="z.RawMotStrong",
             CurRMax="z.RMax",
             CurDarkGain="z.DarkGain",
         ),
@@ -1478,17 +1537,21 @@ try:
             DDiff="x.DDiff",
             BMax="y.BMax",
             RMax="a.CurRMax",
+            RawMotStrong="a.CurRawMotStrong",
             NotCut=_not_cut,
         ),
     )
+
 
     tsuke_on = False
     if TsukePanCadence:
         try:
             _tmx = "y.DDiff z.DDiff max"
             _bmx = "y.BMax z.BMax max"
+            _pmx = "y.PanCov z.PanCov max"
             _tp_global = f"x.DDiff {_tmx} {TsukePulseRatio:.4f} * > x.DDiff {_tmx} - {TsukePulseGap:.6f} >= *"
             _tp_cu = f"x.BMax {_bmx} 1.45 * > x.BMax {_bmx} - 0.012 >= * x.PanCov {CloseupCov:.4f} >= *"
+            _tp_dist = f"x.BMax {_bmx} 1.80 * > x.BMax {_bmx} - 0.030 >= * x.PanCov 0.040 >= * x.PanCov {_pmx} 1.25 * >= *"
             _tp_base = (
                 f"y.DDiff z.DDiff min {TsukeBaseMin:.6f} >= "
                 f"y.DDiff z.DDiff max {max(float(TsukeBaseMin), 0.005):.6f} >= "
@@ -1496,24 +1559,27 @@ try:
                 f"y.PanCov z.PanCov max {min(float(CloseupCov), 0.10):.4f} >= * + 0 >"
             )
             _tp = (
-                f"{_tp_global} {_tp_cu} + 0 > "
+                f"{_tp_global} {_tp_cu} + {_tp_dist} + 0 > "
                 f"{_tp_base} * "
                 f"x.DDiff {SceneChangeThresh:.6f} <= * x.NotCut *"
             )
+            _tp_fast = "y.DDiff z.DDiff min 0.005500 >= y.PanCov z.PanCov min 0.120000 >= + 0 >"
             t1 = core.akarin.PropExpr(
                 clips=[det, _shift_backward(det, 1), _shift_forward(det, 1)],
-                dict=lambda: dict(TP=_tp, TD="x.DDiff"),
+                dict=lambda: dict(TP=_tp, TD="x.DDiff", TPFast=_tp_fast),
             )
             _st = lambda u, v: f"{u} {v} - abs {TsukeSteady:.4f} {u} {v} max * <="
+            _p3_l = f"c.TP {_st('y.TD', 'a.TD')} *"
+            _p3_r = f"d.TP {_st('z.TD', 'b.TD')} *"
             _p3 = (
-                "x.TP 1 y.TP - * 1 z.TP - * 1 a.TP - * 1 b.TP - * c.TP * d.TP * "
-                f"{_st('z.TD', 'b.TD')} * {_st('y.TD', 'a.TD')} *"
+                "x.TP 1 y.TP - * 1 z.TP - * 1 a.TP - * 1 b.TP - * "
+                f"{_p3_l} {_p3_r} + 0 > *"
             )
-            _p2 = f"x.TP 1 y.TP - * 1 z.TP - * a.TP * b.TP * {_st('y.TD', 'z.TD')} *"
+            _p2 = f"x.TP 1 y.TP - * 1 z.TP - * a.TP b.TP + 0 > * {_st('y.TD', 'z.TD')} *"
             t2 = core.akarin.PropExpr(
                 clips=[t1, _shift_backward(t1, 1), _shift_forward(t1, 1), _shift_backward(t1, 2),
                        _shift_forward(t1, 2), _shift_backward(t1, 3), _shift_forward(t1, 3)],
-                dict=lambda: dict(TP3=_p3, TP2=_p2),
+                dict=lambda: dict(TP3=_p3, TP2=_p2, TPFast="x.TP x.TPFast *"),
             )
             _step3 = "x.TP3 x.TP c.TP3 d.TP3 + 0 > * + 0 >"
             _step2 = "x.TP2 x.TP a.TP2 b.TP2 + 0 > * + 0 >"
@@ -1526,6 +1592,7 @@ try:
                     MixStep=f"{_step3} {_step2} + 0 > 1 0 ?",
                     MixDup=f"{_low3} {_low2} + 0 > 1 0 ?",
                     TsukeMix=f"{_step3} {_step2} + {_low3} + {_low2} + 0 > 1 0 ?",
+                    TsukeFast="x.TPFast y.TPFast + z.TPFast + a.TPFast + b.TPFast + 0 > 1 0 ?",
                 ),
             )
             det = core.akarin.PropExpr(
@@ -1534,6 +1601,7 @@ try:
                     IsDup="x.IsDup y.MixDup + 0 > 1 y.MixStep - * 1 0 ?",
                     IsStep="y.MixDup 0 x.IsStep y.MixStep + 0 > ?",
                     TsukeMix="y.TsukeMix",
+                    TsukeFast="y.TsukeFast",
                 ),
             )
             tsuke_on = True
@@ -1595,7 +1663,7 @@ try:
                     return (
                         f"{l_}.SWR {r_}.SWR max mv! {c_}.SWR mv@ {float(SlowPanWalkPulseRatio):.4f} * >= "
                         f"{c_}.SWR mv@ - {float(SlowPanWalkPulseGap):.6f} >= * "
-                        f"{c_}.SWR {float(SlowPanWalkResidMax):.6f} <= * {c_}.SWSlow *"
+                        f"{c_}.SWR {float(SlowPanWalkResidMax):.6f} <= *"
                     )
 
                 # x=det[n], y=S[n-2], z=S[n-1], a=S[n], b=S[n+1], c=S[n+2]
@@ -1620,9 +1688,9 @@ try:
                 _spw_maxlen = max(2, min(4, int(SlowPanWalkMaxLen)))  # v16.77: hard cap 4 (5s would need S[n+5] lookahead and a +-4 bridge window)
                 if int(SlowPanWalkMaxLen) > 4:
                     _log(f"SlowPanWalkMaxLen={SlowPanWalkMaxLen} capped to 4")
-                _spw_use4 = bool(_spw_maxlen >= 4 and _hold_max_len >= 4)
+                _spw_use4 = bool(_spw_maxlen >= 4 and _hold_max_len >= 4 and _hold_k_map.get(4, 0) > 0)
                 if _spw_maxlen >= 4 and not _spw_use4:
-                    _log(f"SlowPanWalkMaxLen=4 ignored: HoldMaxLen={_hold_max_len} < 4")
+                    _log(f"SlowPanWalkMaxLen=4 ignored: HoldMaxLen={_hold_max_len}, K(L=4)={_hold_k_map.get(4, 0)} (needs HoldMaxLen>=4 and Static3s != off)")
                 _spw_tk = "1 x.TsukeMix -" if tsuke_on else "1"
                 _spw_p3 = [
                     f"N 2 >= N 3 + {_spw_n} < *",
@@ -1702,7 +1770,7 @@ try:
                 det = core.akarin.PropExpr(
                     clips=[det, _spw_h, _shift_backward(_spw_h, 1), _shift_forward(_spw_h, 1), _shift_backward(_spw_h, 2)] + ([_shift_backward(_spw_h, 3)] if _spw_use4 else []),
                     dict=lambda: dict(
-                        IsDup=_spw_dup, IsStep=_spw_step, SlowPanWalk=_spw_code,
+                        IsDup=_spw_dup, IsStep=_spw_step, SlowPanWalk=_spw_code, SPWClaimed=f"{_spw_dupf} {_spw_stepf} + 0 >",
                         SWWhy3="y.SWWhy3", SWRp3="y.SWRp3",
                         SWR="y.SWR", SWVx="y.SWVx", SWVy="y.SWVy", SWSlow="y.SWSlow", SWG="y.SWG", SWFine="y.SWFine",
                         SWWhy="y.SWWhy", SWRm2="y.SWRm2", SWRm1="y.SWRm1", SWRp1="y.SWRp1", SWRp2="y.SWRp2",
@@ -1720,6 +1788,36 @@ try:
             _spw_on = False
             _spw_bridge_on = False
             _log("SlowPanWalkRescue FAILED, continuing without it:\n" + traceback.format_exc())
+
+    # --- DupNoiseDiscriminator (downstream of Tsuke + SlowPanWalk, before Smear): noise vs. real change on pairs NEITHER of them claimed ---
+    # A pair the base logic called a change is a NOISE-DUPLICATE when, over a triple of frames, its blurred peak, the neighbouring pair's peak and the
+    # skip-pair peak (KMax, n..n+2) are all comparable (lo >= 0.60*hi), small (hi <= NoiseDupMax) and the skip does not accumulate: peak k <= 1.35*max(pair peaks)
+    # AND mean KAverage <= 1.45*max(pair mean DDiff, 0.002) (mean still catches frame-wide drift when a thin edge saturates the peak).
+    # Forward triple (n,n+1,n+2): x.BMax, z.BMax, a.KMax/a.KAverage   backward triple (n-1,n,n+1): y.BMax, x.BMax, b.KMax/b.KAverage, gated N>0 (at frame 0 the shifted clips clamp to frame 0 itself). fwd OR bwd (a 3s hold has one broken side at each edge).
+    # Vetoes: TsukeMix, SPWClaimed (SlowPanWalk dup OR step side), PanCov>=PanHysteresisCov, RawMotStrong (unblurred detail/edge/chroma/bright), cuts, fades.
+    if DupNoiseDiscriminator and det_skip_blk is not None:
+        def _nd_triple(p_, q_, k_, dp_, dq_, h_, l_):
+            return (f"{p_} {q_} max {k_}.KMax max {h_}! {p_} {q_} min {k_}.KMax min {l_}! "
+                    f"{h_}@ {NoiseDupMax:.6f} <= {l_}@ {h_}@ 0.60 * >= * {k_}.KMax {p_} {q_} max 1.35 * <= * "
+                    f"{k_}.KAverage {dp_} {dq_} max 0.002000 max 1.4500 * <= *")
+        _nd = (f"{_nd_triple('x.BMax', 'z.BMax', 'a', 'x.DDiff', 'z.DDiff', 'nh1', 'nl1')} "
+               f"N 0 > {_nd_triple('y.BMax', 'x.BMax', 'b', 'y.DDiff', 'x.DDiff', 'nh2', 'nl2')} * + 0 > "
+               f"1 x.IsDup - * x.NotCut * 1 x.RawMotStrong - * 1 x.IsFade - * x.PanCov {PanHysteresisCov:.4f} < *"
+               + (" 1 x.TsukeMix - *" if tsuke_on else "") + (" 1 x.SPWClaimed - *" if _spw_on else ""))
+        det = core.akarin.PropExpr(
+            clips=[det, _shift_backward(det, 1), _shift_forward(det, 1), det_skip_blk, _shift_backward(det_skip_blk, 1)],
+            dict=lambda: dict(
+                NoiseDup=_nd,
+                IsDup=f"{_nd} 1 x.IsDup ?",
+                IsStep=f"{_nd} 0 x.IsStep ?",
+                IsMove=f"{_nd} 0 x.IsMove ?",
+                IsOrbBig=f"{_nd} 0 x.IsOrbBig ?",
+                IsRun1s=f"{_nd} 0 x.IsRun1s ?",
+                IsFast=f"{_nd} 0 x.IsFast ?",
+                PanRaw=f"{_nd} 0 x.PanRaw ?",
+            ),
+        )
+        _log(f"dup noise discriminator active (ceiling={NoiseDupMax}, tsuke-gated={tsuke_on}, spw-gated={_spw_on})")
 
     _hammer_active = False
     # True A->S->B Smear & Sub-Cut Impact Frame detector (default True): preserves isolated non-linear spikes as 24fps copies
@@ -1740,8 +1838,9 @@ try:
                     _shift_forward(det, 1),
                     det_skip_c,
                     det_lin_blk,
+                    det_new_cov,
                 ],
-                dict=lambda: dict(SmearFrame=_smear_expr),
+                dict=lambda: dict(SmearFrame=_smear_expr, SmearMin="x.BMax y.BMax min", SmearOut="z.BMax a.BMax max", SmearDM="c.DMMax", SmearNC="d.SNAverage"),  # v16.77: SmearMin/SmearOut/SmearDM = the three smear-test inputs, exposed for the "subtle" HUD only
             )
             # --- Calibrated 256x144 high-res hammer smear rescue (thin fast swings/impacts below SmearMinBMax) ---
             # Alignment at source frame n (same as the SmearFrame join): x=det[n] (n->n+1 out), y=det[n-1] (n-1->n in),
@@ -1794,12 +1893,20 @@ try:
                         )
                 except Exception:
                     _log("HammerSmearRescue FAILED, keeping the v16.51 smear detector:\n" + traceback.format_exc())
+            if SmearRecurVeto:
+                # SmearRaw = candidate before the veto (base OR hammer). SmearFrame is cleared when SmearRaw also fired 3 source frames earlier (repeating cadence, not an isolated smear).
+                det = core.akarin.PropExpr(clips=[det], dict=lambda: dict(SmearRaw="x.SmearFrame"))
+                det = core.akarin.PropExpr(
+                    clips=[det, _shift_backward(det, 3)],
+                    dict=lambda: dict(SmearFrame="x.SmearRaw 1 y.SmearRaw - *", SmearRecur="x.SmearRaw y.SmearRaw *"),
+                )
+                _log("SmearRecurVeto active: smear candidates that also fired 3 source frames earlier are treated as cadence (no copy)")
             det = core.akarin.PropExpr(
                 clips=[det, _shift_forward(det, 1)],
                 dict=lambda: dict(
                     SmearCopy="x.SmearFrame y.SmearFrame + 0 >",
                     IsStep="x.IsStep 1 x.SmearFrame y.SmearFrame + 0 > - *",
-                    IsDup="x.IsDup 1 x.SmearFrame y.SmearFrame + 0 > - *",
+                    IsDup=("x.IsDup" if SmearKeepDup else "x.IsDup 1 x.SmearFrame y.SmearFrame + 0 > - *"),
                 ),
             )
             _log(f"smear/impact copy active (minBMax={SmearMinBMax:.3f}, minMidDev={SmearMinMidDev:.3f}, isoRatio={SmearIsoRatio:.1f}x)")
@@ -1808,6 +1915,29 @@ try:
             _log("smear/impact detector FAILED, continuing without it:\n" + traceback.format_exc())
     elif HammerSmearRescue:
         _log("HammerSmearRescue requested but SmearCopy=False: rescue cannot be applied (fail closed, pipeline unchanged)")
+
+    if Layered3sBridge:
+        try:
+            _l3_smear = "z.SmearNC 0.006000 <= 1 x.SmearCopy - * 1 z.SmearCopy - *" if _smear_on else "1"
+            _l3_hit = (
+                f"N 0 > y.IsDup * x.IsStep * z.IsStep * a.IsDup * "
+                f"x.NotCut * z.NotCut * "
+                f"1 x.PanRaw - * 1 z.PanRaw - * "
+                f"x.PanCov 0.250000 < * z.PanCov 0.250000 < * "
+                f"x.DDiff 0.080000 <= * z.DDiff 0.080000 <= * "
+                f"{_l3_smear} * 1 0 ?"
+            )
+            det = core.akarin.PropExpr(
+                clips=[det, _shift_backward(det, 1), _shift_forward(det, 1), _shift_forward(det, 2)],
+                dict=lambda: dict(
+                    Layered3s=_l3_hit,
+                    IsDup=f"{_l3_hit} 1 x.IsDup ?",
+                    IsStep=f"{_l3_hit} 0 x.IsStep ?",
+                ),
+            )
+            _log("Layered3sBridge active: bridges (Dup, Step, Step, Dup) mosaic walks across S0->S3")
+        except Exception:
+            _log("Layered3sBridge FAILED, continuing without it:\n" + traceback.format_exc())
 
     # Optional Pop-frame (A->B->A) detector (default False): hardened against frame-0 clamp, 1s shake, and 2s/3s pre-pop ghosting
     if _pop_on:
@@ -1846,6 +1976,14 @@ try:
                 if ExactDissolveMerge else "0"
             ),
             IsChg="1 x.IsDup -",
+            # IsStepEff = IsStep OR gapStep. RPN reads: <gapStep product> x.IsStep + 0 >  (IsStep is an ADDEND, not a filter).
+            # gapStep = NotCut & !IsOrbBig & DDiff<SceneChangeThresh & !IsDup & !SmearCopy & !PopCopy. With the raw detectors, IsDup=0 & IsStep=0 & NotCut=1 & !IsOrbBig
+            # can only mean DDiff in (step_limit, SceneChangeThresh) with PanCov<PanStepMinCov, i.e. exactly the classification gap.
+            IsStepEff=(
+                f"x.NotCut 1 x.IsOrbBig - * x.DDiff {SceneChangeThresh:.6f} < * 1 x.IsDup - *"
+                + (" 1 x.SmearCopy - *" if _smear_on else "") + (" 1 x.PopCopy - *" if _pop_on else "") + " x.IsStep + 0 >"
+                if StepGapAsStep else "x.IsStep"
+            ),
         ),
     )
 
@@ -1937,7 +2075,10 @@ try:
         dict=lambda: dict(HoldP=_hold_p_expr),
     )
     _hold_q_expr = "x.IsChg 0 y.IsChg 1 z.IsChg 2 a.IsChg 3 b.IsChg 4 5 ? ? ? ? ?"
-    _end_step_expr = "x.IsChg x.IsStep y.IsChg y.IsStep z.IsChg z.IsStep a.IsChg a.IsStep b.IsChg b.IsStep 0 ? ? ? ? ?"
+    _sm_es = (lambda s: f" 1 {s}.SmearCopy - *") if _smear_on else (lambda s: "")
+    _pp_es = (lambda s: f" 1 {s}.PopCopy - *") if _pop_on else (lambda s: "")
+    _es = lambda s: f"{s}.IsStep {s}.NotCut 1 {s}.IsOrbBig - * {s}.DDiff {SceneChangeThresh:.6f} < *{_sm_es(s)}{_pp_es(s)} + 0 >"
+    _end_step_expr = f"x.IsChg {_es('x')} y.IsChg {_es('y')} z.IsChg {_es('z')} a.IsChg {_es('a')} b.IsChg {_es('b')} 0 ? ? ? ? ?"
     det = core.akarin.PropExpr(
         clips=[det, det_p1, det_p2, det_p3, det_p4],
         dict=lambda: dict(
@@ -1967,13 +2108,13 @@ try:
     s3_1 = "1 z.IsDup - *" if StrictCadenceOnly else ""
     s3_2 = "1 c.IsDup - *" if StrictCadenceOnly else ""
     oc_on = "1" if OrbitStepCadence else "0"
-    _r3_0_base = f"{r3_on} {s3_0} x.IsDup * a.IsDup * b.IsStep *".strip()
-    _r3_1_base = f"{r3_on} N 0 > * {s3_1} y.IsDup * x.IsDup * a.IsStep *".strip()
-    _r3_2_base = f"{r3_on} N 1 > * {s3_2} z.IsDup * y.IsDup * x.IsStep *".strip()
+    _r3_0_base = f"{r3_on} {s3_0} x.IsDup * a.IsDup * b.IsStepEff *".strip()
+    _r3_1_base = f"{r3_on} N 0 > * {s3_1} y.IsDup * x.IsDup * a.IsStepEff *".strip()
+    _r3_2_base = f"{r3_on} N 1 > * {s3_2} z.IsDup * y.IsDup * x.IsStepEff *".strip()
     if Bridge4s and StrictCadenceOnly:
-        _r3_0_expr = f"{_r3_0_base} {r3_on} N 1 > * 1 z.IsDup - * y.IsDup * x.IsDup * a.IsDup * b.IsStep * + 0 >"
-        _r3_1_expr = f"{_r3_1_base} {r3_on} N 2 > * 1 c.IsDup - * z.IsDup * y.IsDup * x.IsDup * a.IsStep * + 0 >"
-        _r3_2_expr = f"{_r3_2_base} {r3_on} N 3 > * 1 d.IsDup - * c.IsDup * z.IsDup * y.IsDup * x.IsStep * + 0 >"
+        _r3_0_expr = f"{_r3_0_base} {r3_on} N 1 > * 1 z.IsDup - * y.IsDup * x.IsDup * a.IsDup * b.IsStepEff * + 0 >"
+        _r3_1_expr = f"{_r3_1_base} {r3_on} N 2 > * 1 c.IsDup - * z.IsDup * y.IsDup * x.IsDup * a.IsStepEff * + 0 >"
+        _r3_2_expr = f"{_r3_2_base} {r3_on} N 3 > * 1 d.IsDup - * c.IsDup * z.IsDup * y.IsDup * x.IsStepEff * + 0 >"
     else:
         _r3_0_expr = _r3_0_base
         _r3_1_expr = _r3_1_base
@@ -2008,10 +2149,11 @@ try:
                 f"b.BMax 0.045000 b.DarkGain / >= b.PanCov {CloseupCov:.4f} >= * + 0 > "
                 f"1 x.IsFade - * 1 b.IsFade - *"
             ),
-            TsukeHold=("x.TsukeMix y.TsukeMix z.TsukeMix a.TsukeMix b.TsukeMix + + + + 0 > x.NotCut * 1 x.IsFade - *" if tsuke_on else "0"),
+            TsukeHold=("x.TsukeMix x.NotCut * 1 x.IsFade - *" if tsuke_on else "0"),
+            TsukeFast=("x.TsukeFast" if tsuke_on else "0"),
             IsPanHold=(
                 f"x.PanRaw y.PanRaw a.PanRaw + 0 > x.NotCut * x.PanCov {PanHysteresisCov:.4f} >= * x.DDiff {PanMinDiff:.6f} >= * +"
-                + (" x.TsukeMix y.TsukeMix z.TsukeMix a.TsukeMix b.TsukeMix + + + + 0 > x.NotCut * +" if tsuke_on else "")
+                + ((" x.TsukeMix x.NotCut * +" if PanHoldTsukeLocal else " x.TsukeMix y.TsukeMix z.TsukeMix a.TsukeMix b.TsukeMix + + + + 0 > x.NotCut * +") if tsuke_on else "")
                 + " 0 > 1 x.IsFade - *"
             ),
             IsFlash="x.IsFlash",
@@ -2050,8 +2192,8 @@ try:
     meta_1x = core.akarin.PropExpr(
         clips=[meta_1x, det_m1, det_p1, det_m2],
         dict=lambda: dict(
-            R2_0=f"{r2_on} x.R3_0 x.R3_1 + x.R3_2 + 0 = * {s2_0} x.IsDup * z.IsStep *".strip(),
-            R2_1=f"{r2_on} x.R3_0 x.R3_1 + x.R3_2 + 0 = * N 0 > * {s2_1} y.IsDup * x.IsStep *".strip(),
+            R2_0=f"{r2_on} x.R3_0 x.R3_1 + x.R3_2 + 0 = * {s2_0} x.IsDup * z.IsStepEff *".strip(),
+            R2_1=f"{r2_on} x.R3_0 x.R3_1 + x.R3_2 + 0 = * N 0 > * {s2_1} y.IsDup * x.IsStepEff *".strip(),
             UseMain1s=_use_main1s_expr,
             ShotID=_shot_id_expr,
             PopCopy=("x.PopCopy" if _pop_on else "0"),
@@ -2172,15 +2314,15 @@ try:
     _tsuke_force_s4 = bool(tsuke_on and mode3 not in ("off", "H2") and (tsuke_mode == "S4" or (_gov3_on and not _tsuke_uses_main_f5)))
     _q3s_expr = "x.TsukeHold" if _tsuke_force_s4 else "0"
     if mode3 == "R4":
-        _q3r_expr = "1 x.TsukeHold -" if _q3s_expr != "0" else "1"
+        _q3r_expr = "1 x.TsukeHold x.TsukeFast * -" if tsuke_on else "1"
         _forced_why_expr = "0"
     elif mode3 == "F5" and _gov3_on:
         if PlainPan3Mode == "full":
             _q3r_expr = "0"
             _forced_why_expr = "0"
         elif PlainPan3Mode == "steady" or _duty_3s <= 0:
-            _q3r_expr = "1 x.TsukeHold -" if tsuke_on else "1"
-            _forced_why_expr = "1 x.TsukeHold - 2 *" if _q3s_expr != "0" else "2"
+            _q3r_expr = "1 x.TsukeHold x.TsukeFast * -" if tsuke_on else "1"
+            _forced_why_expr = "1 x.TsukeHold x.TsukeFast * - 2 *" if tsuke_on else "2"
         else:
             _pan_keep_f = f"c.PanHoldSeq {_duty_3s} % 0 ="
             _keep_pan = f"x.R3_0 x.Pan3 * {_pan_keep_f} * {_no_recent_2s} * 1 {_force_r4} - *"
@@ -2230,7 +2372,7 @@ try:
             Run3R="x.R3_0 x.Q3R * x.R3_1 y.Q3R * + x.R3_2 z.Q3R * + 0 >",
             Run2S="x.R2_0 x.Q2S * x.R2_1 y.Q2S * + 0 >",
             Run2R="x.R2_0 x.Q2R * x.R2_1 y.Q2R * + 0 >",
-            RunTk=f"{_tk_on} x.R3_0 x.TsukeHold * x.R3_1 y.TsukeHold * + x.R3_2 z.TsukeHold * + x.R2_0 x.TsukeHold * + x.R2_1 y.TsukeHold * + 0 > *",
+            RunTk=f"{_tk_on} x.R3_0 x.TsukeHold * x.TsukeFast * x.R3_1 y.TsukeHold * y.TsukeFast * + x.R3_2 z.TsukeHold * z.TsukeFast * + x.R2_0 x.TsukeHold * x.TsukeFast * + x.R2_1 y.TsukeHold * y.TsukeFast * + 0 > *",
             RunR4Why="x.R3_0 x.ForcedR4Why x.R3_1 y.ForcedR4Why x.R3_2 z.ForcedR4Why 0 ? ? ?",
             RunFX=("x.R3_0 x.ShotID 4 = * x.R3_1 y.ShotID 4 = * + x.R3_2 z.ShotID 4 = * + 0 >" if (ShotProfiles and FXCopySig) else "0"),
             LatchedConf="x.R3_1 y.CadenceConf x.R3_2 z.CadenceConf x.CadenceConf ? ?",
@@ -2426,17 +2568,15 @@ try:
     _main_comp_gate = "x.R3_0 x.R3_1 + x.R3_2 + x.R2_0 + x.R2_1 + 0 >"
     if _use_neo_static:
         # When static runs nogate NeoRIFE: route cel-step transitions and Tsuke F5/F3/S4/S2 composite slots to occlusion-gated Main RIFE(426)
-        _tsuke_any = "x.TsukeHold x.HoldTsuke + 0 >"
         _s4_odd_gate = (
             f" x.Run3S 1 x.RunTk - * x.R3_1 x.R3_2 + 0 > * +"
-            f" {_tsuke_any} 1 x.RunTk - * 1 x.Run3S - * 1 x.Run2S - * {comp_odd} * +"
             if _main_can_s4 else ""
         )
         _odd_tsuke_main = f"x.RunTk {any_odd} * x.Run2S 1 x.RunTk - * x.R2_1 * +{_s4_odd_gate} 0 >"
         odd_pick = f"{_odd_tsuke_main} 1 {odd_pick} ?"
     even_merge = "x.R3_1 1 x.Run3S - * x.R3_2 + x.R2_1 1 x.Run2S - * + 0 > 1 x.RunTk - * 0 >"
     _even_merge_pick = (
-        "x.Run3S x.R3_2 * x.TsukeHold x.HoldTsuke + 0 > 1 x.Run3S - * 1 x.Run2S - * + 0 > 1 2 ?"
+        "x.Run3S x.R3_2 * 1 2 ?"
         if (_use_neo_static and _main_can_s4) else "2"
     )
     even_pick = f"{even_merge} {_even_merge_pick} x.B2_1 x.B3_2 + 0 > 4 0 ? ?"
@@ -2480,7 +2620,7 @@ try:
         f"x.HoldL 4 = {_k4} "
         f"x.HoldL 5 = {_k5} 0 ? ? ? ? ?"
     )
-    _hold_tsuke_hit = "x.HoldL 2 >= x.HoldL 4 <= * x.HoldTsuke * x.RunTk + x.Run3S + x.Run2S + 0 >"
+    _hold_tsuke_hit = "x.RunTk x.Run3S + x.Run2S + 0 >"
     _hold_orbit_hit = "x.B2_1 x.B3_1 + x.B3_2 + 0 >"
     _hold_special = f"{_hold_tsuke_hit} {_hold_orbit_hit} + 0 >"
     # Active (p, L) drives 2s..5s uniform holds while preserving FXCopy, ExactDissolve, Tsuke S(4), and Orbit overrides
@@ -3490,6 +3630,18 @@ try:
                     "GhostScore", "GhostABCov", "GhostSnapCov", "GhostGate", "GhostT",
                 ]
                 _hud_cap = 16
+            elif DiagHUDProfile == "subtle":
+                # v16.77 diagnostic-only: everything needed to judge "dup vs subtle motion" on grainy sources (all props already exist on meta_2x/det_raw)
+                _hc_names = ["RifePick", "HoldL", "HoldValid", "IsDup", "IsStep"] + (["HoldP", "HoldQ"] if not (_smear_on and SmearRecurVeto) else [])
+                if _smear_on and SmearRecurVeto:
+                    _hc_names += ["SmearRaw", "SmearRecur"]
+                if _smear_on:
+                    # base test: SmearMin >= SmearMinBMax AND SmearDM >= SmearMinMidDev AND SmearMin >= SmearIsoRatio*SmearOut;  SmearNC = fraction of cells that are NEW content (differ from both neighbours)
+                    _hc_names += ["SmearFrame", "SmearCopy"]
+                    if _hammer_active:
+                        _hc_names.append("HammerSmear")
+                    _hc_names += ["SmearMin", "SmearOut", "SmearDM", "SmearNC"]
+                _hud_cap = 14
             elif DiagHUDProfile == "bright":
                 _hc_names = [
                     "RifePick", "HoldL", "IsDup", "RawMot", "LKAverage",
@@ -3569,6 +3721,11 @@ try:
                     _legend = (
                         f"ADAPTIVE HYBRID v16.77 SLOWPANWALK | rescue={_spw_on} bridge={_spw_bridge_on} | static={_static_impl}({stat_wh[0]}x{stat_wh[1]})\n"
                         f"SWR=pan-comp residual of pair n->n+1 (hold<={SlowPanWalkHoldMax:.4f}, step pulse x{SlowPanWalkPulseRatio:.2f}) | SWVx/y=pan px/f | SlowPanWalk=0 none | SWRm2..p3 = R at pairs n-2..n+3 | SlowPanWalk 2=2s hold, 31/32=1st/2nd quiet of 3s hold, 41/42/43=quiet pairs of a 4s hold (SlowPanWalkMaxLen=4) | SWWhy3 = same bits for the 3s test (pulses at n-1 and n+2) | SWWhy bits 1:range 2:pulse(n-1) 4:pulse(n+1) 8:SWG x5 16:slow 32:center<=HoldMax 64:TsukeMix=0 (127 = hold) | SWBr=1 bridge applied to this slot, SWBrX = pan sum S (src px) over the A->B intervals | HoldL=hold length when active"
+                    )
+                elif DiagHUDProfile == "subtle":
+                    _legend = (
+                        f"ADAPTIVE HYBRID v16.77 SUBTLE-MOTION HUD | static={_static_impl}({stat_wh[0]}x{stat_wh[1]}) | AdaptiveNoiseFloor={AdaptiveNoiseFloor}\n"
+                        f"IsDup = (BMax <= EffStatic) and RawMot==0 | EffStatic ~ min(max({StaticThresh:.4f}, 1.40*NoiseFloorB), {NoiseFloorMaxB:.3f}) (clean-SNR lowers it toward {CleanStaticThresh:.4f}; {ActiveStaticThresh:.4f} when a neighbour pair has RawMot) | BMax/RMax=128x72 blurred/unblurred peak diff n->n+1"
                     )
                 elif DiagHUDProfile == "bright":
                     _legend = (
