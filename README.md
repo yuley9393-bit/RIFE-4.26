@@ -215,7 +215,7 @@ These systems have individual guards and thresholds. Do not disable or broadly r
 
 | Symptom | First checks |
 | :--- | :--- |
-| mpv/VapourSynth crashes or drops frames | Confirm `buffered-frames=24:concurrent-frames=8`; remove the obsolete 4/4 filter options. |
+| mpv/VapourSynth crashes or drops frames | Confirm `buffered-frames=32:concurrent-frames=8`; remove the obsolete 4/4 filter options. |
 | RIFE 4.26 node fails to initialize | Confirm the RIFE v4.26 model is installed in the `vsmlrt` model directory expected by your build; inspect `rife_debug.log`. |
 | Script reports fallback to 4251 | The primary `RIFEMerge(426)` construction failed; verify v4.26 model availability and TensorRT compatibility. The script then attempts the configured RIFE 4.25 Lite fallback. |
 | Main lane reports `RIFE(multi=2)` | The Main `RIFEMerge` build failed through its model attempts; the inspected v16.68 path then attempts `RIFE(multi=2)` with `ModelID` (426). Check the earlier log errors. |
