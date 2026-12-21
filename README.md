@@ -7,10 +7,10 @@ The word *hybrid* describes the two-lane processing architecture and its cadence
 > [!IMPORTANT]
 > ## Critical mpv VapourSynth buffering requirement
 >
-> Use **`buffered-frames=24:concurrent-frames=8`** in the VapourSynth filter options.
+> Use **`buffered-frames=32:concurrent-frames=8`** in the VapourSynth filter options.
 >
 > ```ini
-> vf=vapoursynth="~~/vs/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=24:concurrent-frames=8
+> vf=vapoursynth="~~/vs/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=32:concurrent-frames=8
 > ```
 >
 > **Do not use the old `buffered-frames=4:concurrent-frames=4` example.** The SlowPanWalk detector/bridge has multi-frame look-ahead. The v16.68-based script comments report that 20 buffered frames dropped frames, while 24 was tested cleanly. The 24/8 setting is the required playback configuration for this build; insufficient buffering can cause crashes or severe frame drops.
@@ -192,7 +192,7 @@ These systems have individual guards and thresholds. Do not disable or broadly r
    ```ini
    vo=gpu-next
    hwdec=no
-   vf=vapoursynth="~~/vs/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=24:concurrent-frames=8
+   vf=vapoursynth="~~/vs/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=32:concurrent-frames=8
    ```
 
 5. Keep `buffered-frames=24:concurrent-frames=8`. Do not substitute `4:4`.
